@@ -179,11 +179,11 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
         return
       }
 
-      const maxQuantity = product
-        ? Math.min(MAX_QTY, Math.max(0, product.stock))
-        : MAX_QTY
+      const knownStock = product && typeof product.stock === 'number' ? product.stock : null
+      const maxQuantity =
+        knownStock !== null ? Math.min(MAX_QTY, Math.max(0, knownStock)) : MAX_QTY
 
-      if (product && maxQuantity === 0) {
+      if (product && knownStock === 0) {
         toast.error(`${product.name} is currently unavailable`)
         return
       }
@@ -237,16 +237,16 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
   const updateQuantity = useCallback(
     (productId: string, variantId: string, quantity: number) => {
       const product = products.find((candidate) => candidate.id === productId)
-      const maxQuantity = product
-        ? Math.min(MAX_QTY, Math.max(0, product.stock))
-        : MAX_QTY
+      const knownStock = product && typeof product.stock === 'number' ? product.stock : null
+      const maxQuantity =
+        knownStock !== null ? Math.min(MAX_QTY, Math.max(0, knownStock)) : MAX_QTY
 
       setItems((previousItems) => {
         if (!Number.isInteger(quantity)) {
           return previousItems
         }
 
-        if (product && maxQuantity === 0) {
+        if (product && knownStock === 0) {
           return previousItems.filter(
             (item) =>
               !(item.productId === productId && item.variantId === variantId),

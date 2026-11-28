@@ -66,6 +66,9 @@ const updateProductSchema = productSchema
 |--------------------------------------------------------------------------
 */
 
+const PUBLIC_PRODUCT_FIELDS =
+  "name slug description price category images availability preparationTime";
+
 const productPaginationSchema = z
   .object({
     page: z.string().optional(),
@@ -125,7 +128,13 @@ export const getProducts = async (
     }
 
     const countQuery = Product.countDocuments(filter);
-    const findQuery = Product.find(filter).sort({ createdAt: -1 }).lean();
+    const findQuery = Product.find(filter).sort({ createdAt: -1 });
+
+    // Public storefront reads must not expose internal inventory/cost fields.
+    // Authenticated admin includeInactive requests retain full fields.
+    if (includeInactive !== "true") {
+      findQuery.select(PUBLIC_PRODUCT_FIELDS);
+    }
 
     if (hasPagination) {
       const safePage = Math.max(1, pageNum);
@@ -135,7 +144,7 @@ export const getProducts = async (
       findQuery.skip(skip).limit(safeLimit);
     }
 
-    const [products, total] = await Promise.all([findQuery, countQuery]);
+    const [products, total] = await Promise.all([findQuery.lean(), countQuery]);
 
     if (hasPagination) {
       res.status(200).json({
@@ -189,7 +198,9 @@ export const getProductBySlug = async (
     const product = await Product.findOne({
       slug,
       active: true,
-    }).lean();
+    })
+      .select(PUBLIC_PRODUCT_FIELDS)
+      .lean();
 
     if (!product) {
       res.status(404).json({
@@ -236,7 +247,9 @@ export const getProductById = async (
     const product = await Product.findOne({
       _id: productId,
       active: true,
-    }).lean();
+    })
+      .select(PUBLIC_PRODUCT_FIELDS)
+      .lean();
 
     if (!product) {
       res.status(404).json({

@@ -188,7 +188,11 @@ export default function CartPage() {
                             quantity + 1,
                           )
                         }
-                        disabled={quantity >= Math.min(CART_MAX_QTY, product.stock)}
+                        disabled={
+                          typeof product.stock === 'number'
+                            ? quantity >= Math.min(CART_MAX_QTY, product.stock)
+                            : quantity >= CART_MAX_QTY
+                        }
                         className="flex h-10 w-10 items-center justify-center rounded-lg border border-gold-border bg-background text-lg hover:bg-gold-border/50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
                         aria-label={`Increase ${product.name} quantity`}
                       >

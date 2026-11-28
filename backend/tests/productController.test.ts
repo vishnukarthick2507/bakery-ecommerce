@@ -210,3 +210,169 @@ describe("Product image cleanup — cross-product reference safety", () => {
     });
   });
 });
+
+describe("Public product API security", () => {
+  let securityMongoServer: MongoMemoryServer;
+
+  beforeAll(async () => {
+    securityMongoServer = await MongoMemoryServer.create({
+      instance: { launchTimeout: 60000 },
+    });
+    await mongoose.disconnect();
+    await mongoose.connect(securityMongoServer.getUri());
+  });
+
+  beforeEach(async () => {
+    await clearTestDB();
+    await seedAdmin();
+  });
+
+  afterAll(async () => {
+    await mongoose.disconnect();
+    if (securityMongoServer) {
+      await securityMongoServer.stop();
+    }
+  });
+
+  async function adminToken(): Promise<string> {
+    const admin = await Admin.findOne({ username: "testadmin" });
+    return makeAdminToken(admin!._id.toString());
+  }
+
+  async function seedProduct(overrides: Record<string, unknown> = {}) {
+    return Product.create({
+      name: "Security Cake",
+      slug: `security-cake-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+      description: "A secure cake",
+      price: 250,
+      category: "Cakes",
+      images: ["https://example.com/cake.jpg"],
+      stock: 7,
+      cost: 120,
+      reorderLevel: 3,
+      leadTimeDays: 2,
+      availability: "AVAILABLE",
+      preparationTime: 45,
+      active: true,
+      ...overrides,
+    });
+  }
+
+  const INTERNAL_FIELDS = ["stock", "cost", "reorderLevel", "leadTimeDays"] as const;
+
+  function expectNoInternalFields(obj: Record<string, unknown>) {
+    for (const field of INTERNAL_FIELDS) {
+      expect(obj).not.toHaveProperty(field);
+    }
+  }
+
+  it("public product list excludes internal inventory fields", async () => {
+    await seedProduct();
+
+    const res = await request(app).get("/api/products");
+
+    expect(res.status).toBe(200);
+    expect(Array.isArray(res.body)).toBe(true);
+    expect(res.body.length).toBeGreaterThan(0);
+    expectNoInternalFields(res.body[0]);
+    expect(res.body[0]).toHaveProperty("name", "Security Cake");
+    expect(res.body[0]).toHaveProperty("price", 250);
+  });
+
+  it("paginated public product list excludes internal inventory fields", async () => {
+    await seedProduct();
+
+    const res = await request(app).get("/api/products?page=1&limit=10");
+
+    expect(res.status).toBe(200);
+    expect(Array.isArray(res.body.products)).toBe(true);
+    expect(res.body.products.length).toBeGreaterThan(0);
+    expect(res.body.pagination).toMatchObject({ page: 1, limit: 10 });
+    expectNoInternalFields(res.body.products[0]);
+  });
+
+  it("public slug endpoint excludes internal inventory fields", async () => {
+    const product = await seedProduct({ slug: "glazed-donut" });
+
+    const res = await request(app).get(`/api/products/slug/${product.slug}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.slug).toBe("glazed-donut");
+    expectNoInternalFields(res.body);
+  });
+
+  it("public ID endpoint excludes internal inventory fields", async () => {
+    const product = await seedProduct();
+
+    const res = await request(app).get(`/api/products/${product._id.toString()}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body._id?.toString() ?? res.body.id).toBe(product._id.toString());
+    expectNoInternalFields(res.body);
+  });
+
+  it("unauthenticated includeInactive=true returns 401", async () => {
+    await seedProduct({ active: false, slug: "inactive-cake" });
+
+    const res = await request(app).get("/api/products?includeInactive=true");
+
+    expect(res.status).toBe(401);
+  });
+
+  it("authenticated admin includeInactive=true retains inventory fields", async () => {
+    const token = await adminToken();
+    await seedProduct({ active: false, slug: "inactive-admin-cake" });
+
+    const res = await request(app)
+      .get("/api/products?includeInactive=true")
+      .set("Authorization", `Bearer ${token}`);
+
+    expect(res.status).toBe(200);
+    expect(Array.isArray(res.body)).toBe(true);
+    expect(res.body.length).toBeGreaterThan(0);
+    const product = res.body[0];
+    expect(product).toHaveProperty("stock");
+    expect(product).toHaveProperty("cost");
+    expect(product).toHaveProperty("reorderLevel");
+    expect(product).toHaveProperty("leadTimeDays");
+    expect(product).toHaveProperty("active", false);
+  });
+
+  it("existing admin product operations continue working", async () => {
+    const token = await adminToken();
+
+    const createRes = await request(app)
+      .post("/api/products")
+      .set("Authorization", `Bearer ${token}`)
+      .send({
+        name: "Admin Ops Cake",
+        slug: "admin-ops-cake",
+        description: "Created by admin",
+        price: 300,
+        category: "Cakes",
+        stock: 5,
+        preparationTime: 30,
+        availability: "AVAILABLE",
+        images: [],
+      });
+
+    expect(createRes.status).toBe(201);
+    expect(createRes.body.product).toHaveProperty("slug", "admin-ops-cake");
+
+    const productId = createRes.body.product._id;
+
+    const updateRes = await request(app)
+      .patch(`/api/products/${productId}`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ price: 350 });
+
+    expect(updateRes.status).toBe(200);
+    expect(updateRes.body.product).toHaveProperty("price", 350);
+
+    const deleteRes = await request(app)
+      .delete(`/api/products/${productId}`)
+      .set("Authorization", `Bearer ${token}`);
+
+    expect(deleteRes.status).toBe(200);
+  });
+});
