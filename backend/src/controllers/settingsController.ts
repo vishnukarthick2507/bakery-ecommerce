@@ -10,7 +10,7 @@ const updateSettingsSchema = z.object({
   pickupEnabled: z.boolean().optional(),
   closedMessage: z.string().trim().min(1).max(500).optional(),
   reopenAt: z
-    .string()
+    .union([z.string(), z.null()])
     .optional()
     .transform((val) => (val ? new Date(val) : null)),
   codMaxAmount: z

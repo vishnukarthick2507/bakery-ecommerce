@@ -24,6 +24,7 @@ import {
   formatSlotTime,
 } from "../services/slotValidation.js";
 import { grantConsent } from "../services/whatsappConsentService.js";
+import { escapeRegex } from "../lib/regex.js";
 
 type ProductRecord = {
   _id: mongoose.Types.ObjectId;
@@ -319,9 +320,9 @@ export const createOrder = async (
 
   const customerSnapshot = req.customer
     ? {
-        name: req.customer.name,
-        email: req.customer.email ?? "",
-        phone: req.customer.phone ?? "",
+        name: req.customer.name || data.customerName,
+        email: req.customer.email || data.email,
+        phone: req.customer.phone || data.phone,
       }
     : {
         name: data.customerName,
@@ -880,7 +881,7 @@ export const getAllOrders = async (
     const filter: Record<string, unknown> = {};
 
     if (search) {
-      const searchTerm = search.trim();
+      const searchTerm = escapeRegex(search.trim());
       filter.$or = [
         { orderNumber: { $regex: searchTerm, $options: "i" } },
         { customerName: { $regex: searchTerm, $options: "i" } },
@@ -915,13 +916,31 @@ export const getAllOrders = async (
     if (startDate || endDate) {
       const dateFilter: Record<string, unknown> = {};
       if (startDate) {
-        const start = new Date(startDate);
-        start.setHours(0, 0, 0, 0);
+        const start = /^\d{4}-\d{2}-\d{2}$/.test(startDate.trim())
+          ? new Date(`${startDate.trim()}T00:00:00.000+05:30`)
+          : (() => {
+              const d = new Date(startDate);
+              d.setUTCHours(0, 0, 0, 0);
+              return d;
+            })();
+        if (isNaN(start.getTime())) {
+          res.status(400).json({ message: "Invalid start date" });
+          return;
+        }
         dateFilter.$gte = start;
       }
       if (endDate) {
-        const end = new Date(endDate);
-        end.setHours(23, 59, 59, 999);
+        const end = /^\d{4}-\d{2}-\d{2}$/.test(endDate.trim())
+          ? new Date(`${endDate.trim()}T23:59:59.999+05:30`)
+          : (() => {
+              const d = new Date(endDate);
+              d.setUTCHours(23, 59, 59, 999);
+              return d;
+            })();
+        if (isNaN(end.getTime())) {
+          res.status(400).json({ message: "Invalid end date" });
+          return;
+        }
         dateFilter.$lte = end;
       }
       filter.createdAt = dateFilter;
@@ -1474,7 +1493,7 @@ export const acceptProposal = async (
           throw new OrderStatusError("Order not found", 404);
         }
 
-        if (order.userId && order.userId.toString() !== customerId) {
+        if (!order.userId || order.userId.toString() !== customerId) {
           throw new OrderStatusError("Order not found", 404);
         }
 
@@ -1649,7 +1668,7 @@ export const declineProposal = async (
           throw new OrderStatusError("Order not found", 404);
         }
 
-        if (order.userId && order.userId.toString() !== customerId) {
+        if (!order.userId || order.userId.toString() !== customerId) {
           throw new OrderStatusError("Order not found", 404);
         }
         const history = ensureProposalHistory(order);
@@ -1802,7 +1821,7 @@ export const requestAlternativeSlot = async (
   try {
     const result = await session.withTransaction(async () => {
       const order = await Order.findById(orderId).session(session);
-      if (!order || (order.userId && order.userId.toString() !== req.customer!.id)) {
+      if (!order || !order.userId || order.userId.toString() !== req.customer!.id) {
         throw new OrderStatusError("Order not found", 404);
       }
       const history = ensureProposalHistory(order);

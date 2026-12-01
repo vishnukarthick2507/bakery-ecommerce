@@ -277,9 +277,11 @@ export const registerCustomer = async (
     // Return the same generic response to avoid phone-number/account-state
     // enumeration via status code or message differences.
     const normalizedPhone = normalizePhone(phone);
+    const now = new Date();
     const existingPhoneUser = await User.findOne({ phone: normalizedPhone }).lean();
     const existingPendingPhone = await PendingRegistration.findOne({
       phone: normalizedPhone,
+      expiresAt: { $gt: now },
     }).lean();
     if (existingPhoneUser || existingPendingPhone) {
       res.status(200).json(genericRegisterResponse);
@@ -289,14 +291,20 @@ export const registerCustomer = async (
     // Pending registration for the same email: keep the existing pending record
     // and OTP/session state intact (no resend/state mutation/takeover path) while
     // returning the same generic public response.
-    const existingPending = await PendingRegistration.findOne({ email }).lean();
+    const existingPending = await PendingRegistration.findOne({
+      email,
+      expiresAt: { $gt: now },
+    }).lean();
     if (existingPending) {
       res.status(200).json(genericRegisterResponse);
       return;
     }
 
-    // Remove any existing pending registration for this email.
-    await PendingRegistration.deleteOne({ email });
+    // Remove any expired pending registration for this email or phone.
+    await PendingRegistration.deleteMany({
+      $or: [{ email }, { phone: normalizedPhone }],
+      expiresAt: { $lte: now },
+    });
 
     // Hash the password now so it's ready when OTP is verified.
     const passwordHash = await bcrypt.hash(password, 12);
@@ -438,13 +446,19 @@ export const googleAuth = async (
         active: true,
       });
       user = created.toObject();
-    } else if (!user.googleId) {
-      // Link Google account to existing email-based account.
-      await User.updateOne(
-        { _id: user._id },
-        { $set: { googleId, emailVerified: true } },
-      );
-      user = { ...user, googleId, emailVerified: true };
+    } else {
+      if (!user.active) {
+        res.status(401).json({ message: "Account is deactivated" });
+        return;
+      }
+      if (!user.googleId) {
+        // Link Google account to existing active email-based account.
+        await User.updateOne(
+          { _id: user._id },
+          { $set: { googleId, emailVerified: true } },
+        );
+        user = { ...user, googleId, emailVerified: true };
+      }
     }
 
     if (!user) {
@@ -974,7 +988,8 @@ export const forgotPassword = async (
       return;
     }
 
-    if (process.env.NODE_ENV === "production") {
+    const nodeEnv = (process.env.NODE_ENV ?? "production").trim();
+    if (nodeEnv !== "test" && nodeEnv !== "development") {
       if (!isBrevoConfigured()) {
         await releaseOtpSendCooldown(cooldownClaim.claim);
         console.error(

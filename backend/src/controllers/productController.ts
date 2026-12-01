@@ -12,6 +12,7 @@ import {
   recordInventoryMovement,
 } from "../services/inventory.js";
 import type { AuthRequest } from "../middleware/auth.js";
+import { escapeRegex } from "../lib/regex.js";
 
 const productSchema = z.object({
   name: z.string().trim().min(1),
@@ -118,7 +119,7 @@ export const getProducts = async (
       includeInactive === "true" ? {} : { active: true };
 
     if (search) {
-      const searchTerm = search.trim();
+      const searchTerm = escapeRegex(search.trim());
       filter.$or = [
         { name: { $regex: searchTerm, $options: "i" } },
         { slug: { $regex: searchTerm, $options: "i" } },

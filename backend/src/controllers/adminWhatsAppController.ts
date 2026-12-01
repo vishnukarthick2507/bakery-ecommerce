@@ -1,4 +1,5 @@
 import type { Response } from "express";
+import mongoose from "mongoose";
 import { z } from "zod";
 
 import { NotificationOutbox } from "../models/NotificationOutbox.js";
@@ -10,6 +11,7 @@ import {
 } from "../models/WhatsAppNotificationPreference.js";
 import type { AuthRequest } from "../middleware/auth.js";
 import { logger } from "../lib/logger.js";
+import { escapeRegex } from "../lib/regex.js";
 
 const OUTBOX_STATUSES = [
   "PENDING",
@@ -165,12 +167,13 @@ export async function listWhatsAppMessages(
     }
 
     if (search) {
+      const escapedSearch = escapeRegex(search);
       const searchOr = [
-        { recipient: { $regex: search, $options: "i" } },
-        { eventType: { $regex: search, $options: "i" } },
-        { orderNumber: { $regex: search, $options: "i" } },
-        { referenceNumber: { $regex: search, $options: "i" } },
-        { idempotencyKey: { $regex: search, $options: "i" } },
+        { recipient: { $regex: escapedSearch, $options: "i" } },
+        { eventType: { $regex: escapedSearch, $options: "i" } },
+        { orderNumber: { $regex: escapedSearch, $options: "i" } },
+        { referenceNumber: { $regex: escapedSearch, $options: "i" } },
+        { idempotencyKey: { $regex: escapedSearch, $options: "i" } },
       ];
       if (Array.isArray(filter.$and)) {
         filter.$and.push({ $or: searchOr });
@@ -252,6 +255,10 @@ export async function getWhatsAppMessageDetail(
     const id = String(req.params.id ?? "").trim();
     if (!id) {
       res.status(400).json({ message: "Message id is required" });
+      return;
+    }
+    if (!mongoose.isValidObjectId(id)) {
+      res.status(400).json({ message: "Invalid message id" });
       return;
     }
 
@@ -353,6 +360,10 @@ export async function retryWhatsAppMessage(
       res.status(400).json({ message: "Message id is required" });
       return;
     }
+    if (!mongoose.isValidObjectId(id)) {
+      res.status(400).json({ message: "Invalid message id" });
+      return;
+    }
 
     const job = await NotificationOutbox.findById(id).lean();
     if (!job) {
@@ -441,7 +452,7 @@ export async function listWhatsAppConsents(
 
     const filter: Record<string, unknown> = {};
     if (search) {
-      filter.phone = { $regex: search, $options: "i" };
+      filter.phone = { $regex: escapeRegex(search), $options: "i" };
     }
     if (status && ["GRANTED", "DENIED", "WITHDRAWN"].includes(status)) {
       if (category === "MARKETING") {

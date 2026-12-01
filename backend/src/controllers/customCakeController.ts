@@ -8,10 +8,11 @@ import { CustomCakeSubmissionIdempotency } from "../models/CustomCakeSubmissionI
 import { Order } from "../models/Order.js";
 
 import { generateOrderNumber } from "./orderController.js";
-import { validateSlot } from "../services/slotValidation.js";
+import { formatSlotDate, validateSlot } from "../services/slotValidation.js";
 import type { AuthRequest } from "../middleware/auth.js";
 import { grantConsent } from "../services/whatsappConsentService.js";
 import { notifyCustomerCustomCake } from "../services/customCakeNotifications.js";
+import { escapeRegex } from "../lib/regex.js";
 
 const customCakeRequestSchema = z.object({
   name: z.string().trim().min(2).max(100),
@@ -622,11 +623,12 @@ export const getAllCustomCakeRequests = async (
     const filter: Record<string, unknown> = {};
 
     if (searchTerm) {
+      const escapedSearch = escapeRegex(searchTerm);
       filter.$or = [
-        { name: { $regex: searchTerm, $options: "i" } },
-        { phone: { $regex: searchTerm, $options: "i" } },
-        { referenceNumber: { $regex: searchTerm, $options: "i" } },
-        { flavour: { $regex: searchTerm, $options: "i" } },
+        { name: { $regex: escapedSearch, $options: "i" } },
+        { phone: { $regex: escapedSearch, $options: "i" } },
+        { referenceNumber: { $regex: escapedSearch, $options: "i" } },
+        { flavour: { $regex: escapedSearch, $options: "i" } },
       ];
     }
 
@@ -680,7 +682,11 @@ export const updateCustomCakeRequestStatus = async (
   res: Response,
 ): Promise<void> => {
   try {
-    const { id } = req.params;
+    const id = String(req.params.id ?? "").trim();
+    if (!mongoose.isValidObjectId(id)) {
+      res.status(400).json({ message: "Invalid request ID" });
+      return;
+    }
 
     const parsed = updateStatusSchema.safeParse(req.body);
 
@@ -745,7 +751,11 @@ export const proposeProposal = async (
       return;
     }
 
-    const { id } = req.params;
+    const id = String(req.params.id ?? "").trim();
+    if (!mongoose.isValidObjectId(id)) {
+      res.status(400).json({ message: "Invalid request ID" });
+      return;
+    }
 
     const parsed = proposeProposalSchema.safeParse(req.body);
 
@@ -760,18 +770,20 @@ export const proposeProposal = async (
     const { proposedPrice, proposedDeliveryDate, proposedDeliveryTime, adminNotes } =
       parsed.data;
 
-    // Validate delivery date is valid and not in the past
-    const deliveryDate = new Date(proposedDeliveryDate);
-    if (isNaN(deliveryDate.getTime())) {
+    // Validate calendar date without local timezone roll-over and compare in Asia/Kolkata.
+    const deliveryDate = new Date(`${proposedDeliveryDate}T00:00:00.000Z`);
+    if (
+      isNaN(deliveryDate.getTime()) ||
+      deliveryDate.toISOString().slice(0, 10) !== proposedDeliveryDate
+    ) {
       res.status(400).json({
         message: "Invalid delivery date",
       });
       return;
     }
 
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    if (deliveryDate < today) {
+    const todayKolkata = formatSlotDate(new Date());
+    if (proposedDeliveryDate < todayKolkata) {
       res.status(400).json({
         message: "Delivery date must be today or in the future",
       });
@@ -866,7 +878,11 @@ export const respondProposal = async (
       return;
     }
 
-    const { id } = req.params;
+    const id = String(req.params.id ?? "").trim();
+    if (!mongoose.isValidObjectId(id)) {
+      res.status(400).json({ message: "Invalid request ID" });
+      return;
+    }
 
     const parsed = respondProposalSchema.safeParse(req.body);
 

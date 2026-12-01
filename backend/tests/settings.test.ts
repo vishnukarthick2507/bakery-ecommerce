@@ -777,6 +777,9 @@ describe("Settings API", () => {
         active: true,
         tokenVersion: 0,
       });
+      await Order.findByIdAndUpdate(order!._id.toHexString(), {
+        userId: user._id,
+      });
       const customerToken = makeCustomerToken(user._id.toString());
       await request(app)
         .post(`/api/orders/${order!._id.toHexString()}/proposal/accept`)
