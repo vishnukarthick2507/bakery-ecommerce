@@ -842,12 +842,27 @@ export default function CheckoutPage() {
                 <button
                   type="button"
                   onClick={() => {
+                    const stepErrors: Record<string, string> = {}
+                    if (!customerName.trim()) {
+                      stepErrors.customerName = 'Please enter your full name.'
+                    }
+                    if (
+                      !isAuthenticated &&
+                      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail.trim())
+                    ) {
+                      stepErrors.customerEmail = 'Enter a valid email address.'
+                    }
                     const phoneError = validatePhone(phone)
                     if (phoneError) {
-                      setFieldErrors({ phone: phoneError })
+                      stepErrors.phone = phoneError
+                    }
+                    if (Object.keys(stepErrors).length > 0) {
+                      setFieldErrors((current) => ({ ...current, ...stepErrors }))
                       setActiveStep('details')
                       return
                     }
+                    clearFieldError('customerName')
+                    clearFieldError('customerEmail')
                     clearFieldError('phone')
                     setActiveStep('fulfilment')
                   }}
@@ -1498,10 +1513,6 @@ export default function CheckoutPage() {
                   ? 'Place Order & Pay Online'
                   : 'Place Order'}
           </button>
-
-          <p className="mt-5 text-center text-xs text-muted-foreground">
-            Your order will be securely saved to our system.
-          </p>
 
           <p className="mt-5 text-center text-xs text-muted-foreground">
             Your order will be securely saved to our system.

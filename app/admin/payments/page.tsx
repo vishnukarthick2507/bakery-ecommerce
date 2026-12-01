@@ -8,7 +8,7 @@ import AdminLayout from '@/components/admin/admin-layout'
 type PaymentOrder = {
   orderNumber: string
   totalAmount: number
-  paymentMethod: 'COD' | 'ONLINE'
+  paymentMethod: 'COD' | 'ONLINE' | 'PAY_AT_STORE'
   paymentStatus: 'PENDING' | 'PAID' | 'FAILED'
   razorpayOrderId?: string
   razorpayPaymentId?: string
@@ -24,7 +24,7 @@ function AdminPaymentsPage() {
   useEffect(() => {
     const fetchPayments = async () => {
       try {
-        const response = await fetch('/api/orders', {
+        const response = await fetch('/api/orders?limit=100', {
           cache: 'no-store',
           credentials: 'include',
         })
@@ -119,7 +119,11 @@ function AdminPaymentsPage() {
                 <p className="text-sm">
                   <span className="block text-muted-foreground">Method</span>
                   <span className="mt-1 block font-medium text-primary">
-                    {payment.paymentMethod === 'COD' ? 'Cash on Delivery' : 'Razorpay'}
+                    {payment.paymentMethod === 'COD'
+                      ? 'Cash on Delivery'
+                      : payment.paymentMethod === 'PAY_AT_STORE'
+                        ? 'Pay at Store'
+                        : 'Razorpay'}
                   </span>
                 </p>
                 <p className="text-sm">

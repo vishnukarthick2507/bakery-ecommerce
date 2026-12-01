@@ -3,7 +3,7 @@
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useEffect, useState } from 'react'
-import { UserIcon } from 'lucide-react'
+import { EyeIcon, EyeOffIcon, UserIcon } from 'lucide-react'
 
 export default function ChangePasswordPage() {
   const router = useRouter()
@@ -68,7 +68,7 @@ export default function ChangePasswordPage() {
       if (!response.ok) {
         throw new Error((data as { message?: string })?.message || 'Unable to change password.')
       }
-      router.replace('/account')
+      router.replace('/account/login')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to change password.')
     } finally {
@@ -128,9 +128,9 @@ export default function ChangePasswordPage() {
                 aria-label={showCurrentPassword ? 'Hide password' : 'Show password'}
               >
                 {showCurrentPassword ? (
-                  <svg className="size-4" aria-hidden="true"><path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" /></svg>
+                  <EyeOffIcon className="size-4" aria-hidden="true" />
                 ) : (
-                  <svg className="size-4" aria-hidden="true"><path d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 19c-3.87 0-7-3.13-7-7s3.13-7 7-7 7 3.13 7 7-3.13 7-7 7z" /></svg>
+                  <EyeIcon className="size-4" aria-hidden="true" />
                 )}
               </button>
             </div>
@@ -159,9 +159,9 @@ export default function ChangePasswordPage() {
                 aria-label={showNewPassword ? 'Hide password' : 'Show password'}
               >
                 {showNewPassword ? (
-                  <svg className="size-4" aria-hidden="true"><path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" /></svg>
+                  <EyeOffIcon className="size-4" aria-hidden="true" />
                 ) : (
-                  <svg className="size-4" aria-hidden="true"><path d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 19c-3.87 0-7-3.13-7-7s3.13-7 7-7 7 3.13 7 7-3.13 7-7 7z" /></svg>
+                  <EyeIcon className="size-4" aria-hidden="true" />
                 )}
               </button>
             </div>
@@ -190,9 +190,9 @@ export default function ChangePasswordPage() {
                 aria-label={showConfirmPassword ? 'Hide password' : 'Show password'}
               >
                 {showConfirmPassword ? (
-                  <svg className="size-4" aria-hidden="true"><path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" /></svg>
+                  <EyeOffIcon className="size-4" aria-hidden="true" />
                 ) : (
-                  <svg className="size-4" aria-hidden="true"><path d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 19c-3.87 0-7-3.13-7-7s3.13-7 7-7 7 3.13 7 7-3.13 7-7 7z" /></svg>
+                  <EyeIcon className="size-4" aria-hidden="true" />
                 )}
               </button>
             </div>

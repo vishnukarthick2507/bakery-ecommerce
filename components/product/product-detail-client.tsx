@@ -1,4 +1,4 @@
-﻿'use client'
+'use client'
 
 import { useState } from 'react'
 import Image from 'next/image'
@@ -222,7 +222,7 @@ export function ProductDetailClient({
                   onClick={handleAddToCart}
                 >
                   <ShoppingBagIcon data-icon="inline-start" />
-                  Add {quantity} to cart ┬╖{' '}
+                  Add {quantity} to cart ·{' '}
                   {formatPrice(variant.price * quantity)}
                 </Button>
               </div>

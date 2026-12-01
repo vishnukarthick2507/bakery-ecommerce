@@ -36,7 +36,7 @@ function AdminCustomersPage() {
   useEffect(() => {
     const fetchOrders = async () => {
       try {
-        const response = await fetch('/api/orders', {
+        const response = await fetch('/api/orders?limit=100', {
           cache: 'no-store',
           credentials: 'include',
         })
