@@ -1,0 +1,21 @@
+﻿{
+  // Narrow typecheck config for the frontend-mapper compatibility regression test.
+  // This test intentionally imports the real frontend mapper from ../lib/api/map-backend-product.ts,
+  // which depends on @/lib/types. Keep the alias narrow to avoid repo-wide backend resolution changes.
+  // Uses bundler-style module resolution to match frontend source semantics while preserving strict checks.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "paths": {
+      "@/lib/types": ["../lib/types.ts"]
+    }
+  },
+  "include": [
+    "tests/publicStockCompatibility.test.ts",
+    "../lib/api/map-backend-product.ts",
+    "../lib/types.ts"
+  ],
+  "exclude": ["node_modules", "dist"]
+}

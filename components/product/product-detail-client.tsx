@@ -1,4 +1,4 @@
-'use client'
+﻿'use client'
 
 import { useState } from 'react'
 import Image from 'next/image'
@@ -30,7 +30,9 @@ export function ProductDetailClient({
   const [quantity, setQuantity] = useState(1)
 
   const variant = product.variants[0]
-  const maxQuantity = Math.min(CART_MAX_QTY, product.stock)
+  const knownStock = typeof product.stock === 'number' ? product.stock : null
+  const maxQuantity =
+    knownStock !== null ? Math.min(CART_MAX_QTY, Math.max(0, knownStock)) : CART_MAX_QTY
 
   const canOrder =
     product.availability === 'AVAILABLE_NOW'
@@ -133,10 +135,12 @@ export function ProductDetailClient({
                 </span>
               </div>
 
-              <div className="flex justify-between gap-4">
-                <span className="text-foreground">In stock</span>
-                <span className="font-medium">{product.stock} available</span>
-              </div>
+              {knownStock !== null && (
+                <div className="flex justify-between gap-4">
+                  <span className="text-foreground">In stock</span>
+                  <span className="font-medium">{knownStock} available</span>
+                </div>
+              )}
 
               {product.readyInMinutes && (
                 <div className="flex justify-between gap-4">
@@ -218,7 +222,7 @@ export function ProductDetailClient({
                   onClick={handleAddToCart}
                 >
                   <ShoppingBagIcon data-icon="inline-start" />
-                  Add {quantity} to cart ·{' '}
+                  Add {quantity} to cart ┬╖{' '}
                   {formatPrice(variant.price * quantity)}
                 </Button>
               </div>
