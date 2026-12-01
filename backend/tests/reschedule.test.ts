@@ -105,6 +105,24 @@ function futureBusinessHourTime(daysFromNow = 2): Date {
   return new Date(result.getTime() - IST_OFFSET_MS);
 }
 
+// Use a future business-hour slot (Asia/Kolkata) so date fixtures remain valid.
+function futureBusinessHourSlot(): { date: string; time: string } {
+  const IST_OFFSET_MS = 5 * 60 * 60 * 1000 + 30 * 60 * 1000;
+  const utcNow = new Date();
+  // 2 days ahead is safely in the future; 10:00 AM-12:00 PM is within business hours every day.
+  const futureIstMs = utcNow.getTime() + IST_OFFSET_MS + 2 * 24 * 60 * 60 * 1000;
+  const futureDate = new Date(futureIstMs);
+  const y = futureDate.getUTCFullYear();
+  const m = String(futureDate.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(futureDate.getUTCDate()).padStart(2, "0");
+  return { date: `${y}-${m}-${d}`, time: "10:00 AM - 12:00 PM" };
+}
+
+const FUTURE_SLOT = futureBusinessHourSlot();
+const FUTURE_SLOT_START = new Date(
+  `${FUTURE_SLOT.date}T04:30:00.000Z`, // 10:00 AM IST = 04:30 UTC
+);
+
 async function createTestOrderInDB(
   overrides: Record<string, unknown> = {},
   userId?: mongoose.Types.ObjectId,
@@ -130,7 +148,7 @@ async function createTestOrderInDB(
     fulfillmentType: "PICKUP",
     address: undefined,
     scheduledDate: requestedSlot.toISOString().split("T")[0],
-    scheduledTime: "10:00 AM - 12:00 PM",
+    scheduledTime: FUTURE_SLOT.time,
     requestedSlot,
     confirmedSlot: new Date(requestedSlot.getTime()),
     paymentMethod: "COD",
@@ -364,10 +382,10 @@ describe("Reschedule Proposal", () => {
         phone: "9876543210",
         fulfillmentType: "DELIVERY",
         address: { addressLine: "123 St", city: "City", pincode: "600001" },
-        scheduledDate: "2026-12-01",
-        scheduledTime: "10:00 AM - 12:00 PM",
-        requestedSlot: new Date("2026-12-01T10:00:00Z"),
-        confirmedSlot: new Date("2026-12-01T10:00:00Z"),
+        scheduledDate: FUTURE_SLOT.date,
+        scheduledTime: FUTURE_SLOT.time,
+        requestedSlot: FUTURE_SLOT_START,
+        confirmedSlot: FUTURE_SLOT_START,
         paymentMethod: "COD",
         paymentStatus: "PAID",
         orderStatus: "DELIVERED",
@@ -407,10 +425,10 @@ describe("Reschedule Proposal", () => {
         customerName: "T",
         phone: "9876543210",
         fulfillmentType: "PICKUP",
-        scheduledDate: "2026-12-01",
-        scheduledTime: "10:00 AM - 12:00 PM",
-        requestedSlot: new Date("2026-12-01T10:00:00Z"),
-        confirmedSlot: new Date("2026-12-01T10:00:00Z"),
+        scheduledDate: FUTURE_SLOT.date,
+        scheduledTime: FUTURE_SLOT.time,
+        requestedSlot: FUTURE_SLOT_START,
+        confirmedSlot: FUTURE_SLOT_START,
         paymentMethod: "PAY_AT_STORE",
         paymentStatus: "PAID",
         orderStatus: "COLLECTED",
@@ -450,10 +468,10 @@ describe("Reschedule Proposal", () => {
         customerName: "T",
         phone: "9876543210",
         fulfillmentType: "PICKUP",
-        scheduledDate: "2026-12-01",
-        scheduledTime: "10:00 AM - 12:00 PM",
-        requestedSlot: new Date("2026-12-01T10:00:00Z"),
-        confirmedSlot: new Date("2026-12-01T10:00:00Z"),
+        scheduledDate: FUTURE_SLOT.date,
+        scheduledTime: FUTURE_SLOT.time,
+        requestedSlot: FUTURE_SLOT_START,
+        confirmedSlot: FUTURE_SLOT_START,
         paymentMethod: "COD",
         paymentStatus: "PENDING",
         orderStatus: "CANCELLED",
@@ -796,8 +814,8 @@ describe("Reschedule Proposal", () => {
           phone: "9876543210",
           fulfillmentType: "DELIVERY",
           address: { addressLine: "123 St", city: "City", pincode: "600001" },
-          scheduledDate: "2026-12-01",
-          scheduledTime: "10:00 AM - 12:00 PM",
+          scheduledDate: FUTURE_SLOT.date,
+          scheduledTime: FUTURE_SLOT.time,
           paymentMethod: "COD",
           paymentStatus: "PENDING",
           orderStatus: "PLACED",
@@ -838,8 +856,8 @@ describe("Reschedule Proposal", () => {
           phone: "9876543210",
           fulfillmentType: "DELIVERY",
           address: { addressLine: "123 St", city: "City", pincode: "600001" },
-          scheduledDate: "2026-12-01",
-          scheduledTime: "10:00 AM - 12:00 PM",
+          scheduledDate: FUTURE_SLOT.date,
+          scheduledTime: FUTURE_SLOT.time,
           paymentMethod: "COD",
           items: [
             { productId: product._id.toString(), productName: product.name, variantId: "default", quantity: 1 },
@@ -859,8 +877,8 @@ describe("Reschedule Proposal", () => {
           email: `pick-${Date.now()}@example.com`,
           phone: "9876543210",
           fulfillmentType: "PICKUP",
-          scheduledDate: "2026-12-01",
-          scheduledTime: "10:00 AM - 12:00 PM",
+          scheduledDate: FUTURE_SLOT.date,
+          scheduledTime: FUTURE_SLOT.time,
           paymentMethod: "PAY_AT_STORE",
           items: [
             { productId: product._id.toString(), productName: product.name, variantId: "default", quantity: 1 },
