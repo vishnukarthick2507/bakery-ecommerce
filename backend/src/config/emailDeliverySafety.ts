@@ -1,3 +1,5 @@
+import { isStagingSafeModeEnabled } from "./stagingSafety.js";
+
 export function parseEmailExternalDeliveryBlockedEnv(
   raw: string | undefined = process.env.EMAIL_EXTERNAL_DELIVERY_BLOCKED,
 ): boolean {
@@ -9,6 +11,8 @@ export function parseEmailExternalDeliveryBlockedEnv(
 }
 
 export function isExternalEmailDeliveryBlocked(): boolean {
+  // Fail-closed in staging safety mode: real outgoing emails must never be sent.
+  if (isStagingSafeModeEnabled()) return true;
   return parseEmailExternalDeliveryBlockedEnv(process.env.EMAIL_EXTERNAL_DELIVERY_BLOCKED);
 }
 

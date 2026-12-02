@@ -1,12 +1,13 @@
-# Bluebell Bakehouse — Release Notes
+﻿# Bluebell Bakehouse — Release Notes
 
 **Release Candidate Branch:** `fix/pr4-unknown-product-stock`  
-**Local Commits Included Beyond PR #4 Head (`9640af5`):**
-- `b862320` — `fix(backend): harden customer/order auth, regex escaping, and date validation`
-- `9268d65` — `fix(frontend): repair checkout, password toggle, admin filters, and robots rules`
+**HEAD (local):** `c413793f8c594278b1283c7764333dce726a44b5` (pushed to PR #4 with explicit approval)
+**Working tree:** includes additional local uncommitted hardening (not committed/pushed) for staging safety and public product API protection.
 
 ## Summary of Changes
 - **Security & Auth Hardening:** Closed guest-order reschedule IDOR (`acceptProposal`, `declineProposal`, `requestAlternativeSlot`), blocked deactivated users from Google OAuth sign-in, escaped MongoDB `$regex` search inputs across 5 controllers via `backend/src/lib/regex.ts`, added `mongoose.isValidObjectId` `400` guards across custom cake & WhatsApp endpoints, and replaced ESM-incompatible `require("mongoose")` in `adminCustomerController.ts`.
+- **Public Product API Hardening:** Public product responses are enforced via backend allowlist/defensive sanitization (`name,slug,description,price,category,images,availability,preparationTime`, plus `_id` where present). Internal fields (`stock,cost,reorderLevel,leadTimeDays` and other internal/admin-only fields) are excluded from public list/slug/id/search responses. Admin `includeInactive=true` remains admin-authenticated and retains management fields.
+- **Staging Safety Mode (local hardening):** Added `STAGING_SAFE_MODE` for dedicated Atlas staging DB `bakery_staging`. Rejects production/unsafe DB targets (including `test`), fail-closes real email/WhatsApp external side effects, requires Razorpay test credentials (`rzp_test_...`) and blocks live Razorpay credentials, preserves existing `UAT_SAFE_MODE` behavior, and fails startup on invalid/unsafe config. `UAT_SAFE_MODE` and `STAGING_SAFE_MODE` cannot both be enabled.
 - **Checkout, Registration & Date Reliability:** Preserved validated checkout phone/email fallback for authenticated Google/phone-missing customers, cleaned expired `PendingRegistration` records on re-registration, standardized IST (`Asia/Kolkata`) date validation/filtering, and allowed clearing `reopenAt` / `codMaxAmount` in store settings.
 - **Frontend & SEO Fixes:** Fixed password visibility icons & post-change redirect in `/account/change-password`, reset custom-cake search pagination to page 1 with 250ms debounce, validated Step 1 details in checkout, added `Pay at Store` labels in `/track` & `/admin/payments`, fixed mojibake characters, removed duplicate checkout footer text, and disallowed `/admin` & `/api/` in `robots.ts`.
-- **Regression Coverage:** Added `backend/tests/auditDefectsRegression.test.ts` (7 tests) and updated `backend/tests/settings.test.ts` order-ownership fixture (`740/740` backend tests, `50/50` Playwright safe-CI tests passing).
+- **Regression Coverage:** Added `backend/tests/auditDefectsRegression.test.ts`, `backend/tests/stagingSafeMode.test.ts`, and `backend/tests/publicProductApi.test.ts`; updated safety-mode tests for env isolation. Full validation results recorded in `TESTING_AND_QA_REPORT.md` / `PROJECT_STATUS.md` after execution.

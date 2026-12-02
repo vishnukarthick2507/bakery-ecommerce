@@ -27,7 +27,8 @@ import {
 import { validateTemplateForSend } from "./whatsappTemplateRegistry.js";
 import { sendCustomerOrderEmailOnce, emitEmailSuppressionDiagnostic } from "./emailService.js";
 import { logger } from "../lib/logger.js";
-import { isUatExternalSideEffectsBlocked } from "../config/uatSafeMode.js";
+import { isUatExternalSideEffectsBlocked, isUatSafeModeEnabled } from "../config/uatSafeMode.js";
+import { isStagingSafeModeEnabled } from "../config/stagingSafety.js";
 import { logUatSuppressed } from "./uatSafetyLog.js";
 import { isExternalEmailDeliveryBlocked } from "../config/emailDeliverySafety.js";
 
@@ -461,16 +462,22 @@ export async function processJob(job: OutboxJob): Promise<void> {
     return;
   }
 
-  // --- UAT_SAFE_MODE: block all external notification delivery centrally ---
+  // --- Safety modes: block all external notification delivery centrally ---
   if (isUatExternalSideEffectsBlocked() && (job.channel === "WHATSAPP" || job.channel === "EMAIL")) {
     logUatSuppressed(`notification_outbox.${job.channel.toLowerCase()}`, {
       eventType: job.eventType,
       jobId: job._id,
     });
+    const modeLabel =
+      typeof isUatSafeModeEnabled === "function" && isUatSafeModeEnabled()
+        ? "UAT_SAFE_MODE"
+        : typeof isStagingSafeModeEnabled === "function" && isStagingSafeModeEnabled()
+          ? "STAGING_SAFE_MODE"
+          : "SAFETY_MODE";
     const released = await releaseSuppressedJob(
       job._id,
       workerId,
-      `Suppressed in UAT_SAFE_MODE: external ${job.channel} delivery blocked (not sent, retry not consumed).`,
+      `Suppressed in ${modeLabel}: external ${job.channel} delivery blocked (not sent, retry not consumed).`,
     );
     if (!released) {
       logger.warn("Failed to release UAT-suppressed outbox job", { jobId: job._id, channel: job.channel });

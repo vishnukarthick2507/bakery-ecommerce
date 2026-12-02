@@ -1,6 +1,8 @@
 # Bluebell Bakehouse — Client UAT Checklist
 
 > **Status:** Prepared for client/staging execution. **Client approval has NOT yet been granted.** Do not mark staging UAT as passed until executed on the isolated staging deployment with real screenshots/evidence.
+>
+> **Staging safety prerequisite:** For Atlas staging, enable `STAGING_SAFE_MODE=true` (not `UAT_SAFE_MODE`). Confirm staging uses `bakery_staging` DB, not production `test`. Expect external side effects to be fail-closed: real emails/WhatsApp blocked, live Razorpay keys rejected (test keys required), and Google/Cloudinary/external integrations may be unavailable unless safe sandbox credentials are explicitly approved.
 
 ## 1. Customer Storefront & Auth (Desktop + Mobile)
 - [ ] Homepage renders cleanly on desktop & mobile without horizontal overflow.

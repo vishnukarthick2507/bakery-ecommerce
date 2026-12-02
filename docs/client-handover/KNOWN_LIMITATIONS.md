@@ -2,7 +2,8 @@
 
 1. **External Infrastructure & Deployment Blockers (Not Code Defects):**
    - Vercel `NEXT_PUBLIC_API_URL` previously referenced a missing `backend-internal-url` secret.
-   - Staging/production Render services and MongoDB Atlas isolation/credentials have not yet been verified live in this handover pass.
+   - Render MongoDB URI database paths were manually checked in Render Environment settings (no credentials/connection strings recorded): staging MONGODB_URI database path = `bakery_staging`; production MONGODB_URI database path = `test`. Full Render service identity/SHA/branch/auto-deploy, runtime isolation, and Atlas cluster/user/network evidence remain pending (BLB-ENG-024).
+   - **Open blocker:** Live staging Render service still serves stale public product payloads exposing `stock` (BLB-ENG-023, read-only 2026-12-02). Source fix is present in PR #4 head; blocker remains open until a new backend deployment is verified on staging and public endpoints no longer expose `stock/cost/reorderLevel/leadTimeDays`.
 2. **Pending Live Provider Verification:**
    - Razorpay live/sandbox webhook, Brevo live email delivery, Cloudinary live upload/delete, and Google OAuth live origin redirects have been verified via automated Vitest integration/mocked suites only — live staging execution is still required.
 3. **WhatsApp Business Messaging:**

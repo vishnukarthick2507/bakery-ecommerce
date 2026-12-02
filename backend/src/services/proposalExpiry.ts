@@ -2,7 +2,8 @@ import mongoose from "mongoose";
 
 import { Order } from "../models/Order.js";
 import { sendRescheduleExpiryAlert, isBrevoConfigured, emitEmailSuppressionDiagnostic } from "./emailService.js";
-import { isUatExternalSideEffectsBlocked } from "../config/uatSafeMode.js";
+import { isUatExternalSideEffectsBlocked, isUatSafeModeEnabled } from "../config/uatSafeMode.js";
+import { isStagingSafeModeEnabled } from "../config/stagingSafety.js";
 import { logUatSuppressed } from "./uatSafetyLog.js";
 import { isExternalEmailDeliveryBlocked } from "../config/emailDeliverySafety.js";
 
@@ -122,10 +123,16 @@ export async function processPendingExpiryNotifications(now = new Date()): Promi
         continue;
       }
 
-      // UAT_SAFE_MODE: block external email notifications without sending, without
+      // Safety modes: block external email notifications without sending, without
       // consuming retry attempts, and without marking as delivered/sent.
       if (uatExternalBlocked) {
         logUatSuppressed("proposal_expiry.admin_notification");
+        const modeLabel =
+          typeof isUatSafeModeEnabled === "function" && isUatSafeModeEnabled()
+            ? "UAT_SAFE_MODE"
+            : typeof isStagingSafeModeEnabled === "function" && isStagingSafeModeEnabled()
+              ? "STAGING_SAFE_MODE"
+              : "SAFETY_MODE";
         await Order.updateOne(
           { _id: orderId },
           {
@@ -133,7 +140,7 @@ export async function processPendingExpiryNotifications(now = new Date()): Promi
               "rescheduleProposals.$[p].expiryNotificationStatus":
                 proposal.expiryNotificationStatus === "FAILED" ? "FAILED" : "PENDING",
               "rescheduleProposals.$[p].expiryNotificationLastError":
-                "Suppressed in UAT_SAFE_MODE: external email blocked (not sent, retry not consumed).",
+                `Suppressed in ${modeLabel}: external email blocked (not sent, retry not consumed).`,
               "rescheduleProposals.$[p].expiryNotificationNextRetryAt": new Date(now.getTime() + 60_000),
             },
           },

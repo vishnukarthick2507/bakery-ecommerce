@@ -6,12 +6,18 @@ import {
 } from "../src/config/emailDeliverySafety.js";
 
 const original = process.env.EMAIL_EXTERNAL_DELIVERY_BLOCKED;
+const originalStaging = process.env.STAGING_SAFE_MODE;
 
 afterEach(() => {
   if (original === undefined) {
     delete process.env.EMAIL_EXTERNAL_DELIVERY_BLOCKED;
   } else {
     process.env.EMAIL_EXTERNAL_DELIVERY_BLOCKED = original;
+  }
+  if (originalStaging === undefined) {
+    delete process.env.STAGING_SAFE_MODE;
+  } else {
+    process.env.STAGING_SAFE_MODE = originalStaging;
   }
 });
 
