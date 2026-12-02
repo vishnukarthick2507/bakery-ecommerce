@@ -267,3 +267,12 @@ Next sequence:
 8. Only then consider PR merge or production deployment, each with explicit owner approval.
 
 **Production has not been deployed or approved. PR #4 remains OPEN · DRAFT · UNMERGED. No client acceptance or production readiness is claimed.**
+
+
+## 14. Current GitHub CI rerun update (2026-12-02)
+
+- PR #4 was pushed successfully to `fix/api-product-data-access`; initial code commit: `e97bbaa29e1e282d0b3770b063503ed9d28dfc31`.
+- The initial workflow run [#46810753791](https://github.com/vishnukarthick2507/bakery-ecommerce/actions/runs/46810753791), attempt 1, was **CANCELLED**. Backend unit/integration tests and Playwright were interrupted by cancellation; they must not be treated as failed assertions or as passed. TypeScript typecheck and frontend production build completed successfully, and Vercel Preview Comments succeeded.
+- A rerun of failed jobs was requested successfully. At the latest status check, run #46810753791 was **PENDING**, attempt 2. Wait for the rerun to complete and record per-job conclusions before treating current-head CI as green.
+- The Vercel preview for implementation commit `e97bbaa...` was READY. A later documentation-only update to the project status file advanced the PR branch head; its preview deployment was queued at the latest inspection.
+- Current PR status remains **OPEN · DRAFT · UNMERGED**, base `main`; no merge or Render deployment was performed.
