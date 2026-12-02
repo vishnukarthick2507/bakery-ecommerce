@@ -37,6 +37,13 @@ import {
   isUatSafeModeEnabled,
 } from "./config/uatSafeMode.js";
 import {
+  assertStagingSafeModeConfig,
+  assertStagingSafeModeMongoTarget,
+  getStagingSafeModeStartupErrorMessage,
+  isStagingSafeModeEnabled,
+  parseStagingSafeModeEnv,
+} from "./config/stagingSafety.js";
+import {
   assertEmailDeliverySafetyConfig,
   isExternalEmailDeliveryBlocked,
 } from "./config/emailDeliverySafety.js";
@@ -140,9 +147,17 @@ let server: ReturnType<typeof app.listen> | null = null;
 async function connectDatabase(): Promise<void> {
   try {
     const mongoURI = process.env.MONGODB_URI;
+    const uatEnabled = isUatSafeModeEnabled();
+    const stagingEnabled = isStagingSafeModeEnabled();
 
-    if (isUatSafeModeEnabled()) {
+    if (uatEnabled && stagingEnabled) {
+      throw new Error("UAT_SAFE_MODE and STAGING_SAFE_MODE cannot both be enabled.");
+    }
+    if (uatEnabled) {
       assertUatSafeModeMongoTarget(mongoURI);
+    }
+    if (stagingEnabled) {
+      assertStagingSafeModeMongoTarget(mongoURI);
     }
 
     if (!mongoURI) {
@@ -161,6 +176,9 @@ async function connectDatabase(): Promise<void> {
     dbReady = false;
     if (isUatSafeModeEnabled()) {
       throw new Error(getUatSafeModeStartupErrorMessage(error));
+    }
+    if (isStagingSafeModeEnabled()) {
+      throw new Error(getStagingSafeModeStartupErrorMessage(error));
     }
     logger.error(
       "Database connection failed: " +
@@ -182,6 +200,21 @@ const startServer = async (): Promise<void> => {
     process.exit(1);
   }
 
+  // Validate STAGING_SAFE_MODE env format regardless of mode. Missing defaults to false.
+  try {
+    parseStagingSafeModeEnv(process.env.STAGING_SAFE_MODE);
+  } catch (error) {
+    logger.error("STAGING_SAFE_MODE startup validation failed", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    process.exit(1);
+  }
+
+  if (isUatSafeModeEnabled() && isStagingSafeModeEnabled()) {
+    logger.error("UAT_SAFE_MODE and STAGING_SAFE_MODE cannot both be enabled");
+    process.exit(1);
+  }
+
   // Validate UAT_SAFE_MODE and (when enabled) the verified local UAT MongoDB
   // target before listening/connecting/starting workers. In UAT_SAFE_MODE this
   // must fail safely and never fall back to another database.
@@ -191,6 +224,20 @@ const startServer = async (): Promise<void> => {
     } catch (error) {
       logger.error("UAT_SAFE_MODE startup validation failed", {
         error: getUatSafeModeStartupErrorMessage(error),
+      });
+      process.exit(1);
+    }
+  }
+
+  // Validate STAGING_SAFE_MODE and (when enabled) the intended staging MongoDB
+  // target before listening/connecting/starting workers. In STAGING_SAFE_MODE
+  // this must fail safely and never fall back to production or unsafe targets.
+  if (isStagingSafeModeEnabled()) {
+    try {
+      assertStagingSafeModeConfig();
+    } catch (error) {
+      logger.error("STAGING_SAFE_MODE startup validation failed", {
+        error: getStagingSafeModeStartupErrorMessage(error),
       });
       process.exit(1);
     }
@@ -216,18 +263,28 @@ const startServer = async (): Promise<void> => {
       env: process.env.NODE_ENV,
       database: dbReady ? "connected" : "connecting",
       uatSafeMode: isUatSafeModeEnabled(),
+      stagingSafeMode: isStagingSafeModeEnabled(),
       emailExternalDeliveryBlocked: isExternalEmailDeliveryBlocked(),
     });
   });
 
-  // Connect to the database. In UAT_SAFE_MODE this is safety-critical and
-  // failures must abort startup instead of continuing in degraded/fallback mode.
+  // Connect to the database. In safety modes this is critical and failures
+  // must abort startup instead of continuing in degraded/fallback mode.
   try {
     await connectDatabase();
   } catch (error) {
     if (isUatSafeModeEnabled()) {
       logger.error("UAT_SAFE_MODE database validation/connection failed", {
         error: getUatSafeModeStartupErrorMessage(error),
+      });
+      if (server) {
+        await new Promise<void>((resolve) => server!.close(() => resolve()));
+      }
+      process.exit(1);
+    }
+    if (isStagingSafeModeEnabled()) {
+      logger.error("STAGING_SAFE_MODE database validation/connection failed", {
+        error: getStagingSafeModeStartupErrorMessage(error),
       });
       if (server) {
         await new Promise<void>((resolve) => server!.close(() => resolve()));
@@ -295,7 +352,7 @@ void startServer().catch((error) => {
     "Server startup failed: " +
       (error instanceof Error ? error.message : String(error)),
   );
-  if (isUatSafeModeEnabled()) {
+  if (isUatSafeModeEnabled() || isStagingSafeModeEnabled()) {
     process.exit(1);
   }
 });

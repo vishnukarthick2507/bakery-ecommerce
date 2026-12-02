@@ -96,6 +96,21 @@ function makeOrderNumber(): string {
   return `SV-FT-${Date.now()}-${Math.floor(Math.random() * 9000 + 1000)}`;
 }
 
+// Use a future business-hour slot (Asia/Kolkata) so date fixtures remain valid.
+function futureBusinessHourSlot(): { date: string; time: string } {
+  const IST_OFFSET_MS = 5 * 60 * 60 * 1000 + 30 * 60 * 1000;
+  const utcNow = new Date();
+  // 2 days ahead is safely in the future; 10:00 AM-12:00 PM is within business hours every day.
+  const futureIstMs = utcNow.getTime() + IST_OFFSET_MS + 2 * 24 * 60 * 60 * 1000;
+  const futureDate = new Date(futureIstMs);
+  const y = futureDate.getUTCFullYear();
+  const m = String(futureDate.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(futureDate.getUTCDate()).padStart(2, "0");
+  return { date: `${y}-${m}-${d}`, time: "10:00 AM - 12:00 PM" };
+}
+
+const FUTURE_SLOT = futureBusinessHourSlot();
+
 async function createTestOrderViaAPI(
   token: string | null,
   body: Record<string, unknown>,
@@ -119,8 +134,8 @@ const baseDeliveryBody = {
     city: "Test City",
     pincode: "600001",
   },
-  scheduledDate: "2026-12-01",
-  scheduledTime: "10:00 AM - 12:00 PM",
+  scheduledDate: FUTURE_SLOT.date,
+  scheduledTime: FUTURE_SLOT.time,
   paymentMethod: "COD" as const,
   items: [
     {
@@ -137,8 +152,8 @@ const basePickupBody = {
   email: `ftcustomer-${Date.now()}@example.com`,
   phone: "9876543210",
   fulfillmentType: "PICKUP" as const,
-  scheduledDate: "2026-12-01",
-  scheduledTime: "10:00 AM - 12:00 PM",
+  scheduledDate: FUTURE_SLOT.date,
+  scheduledTime: FUTURE_SLOT.time,
   paymentMethod: "COD" as const,
   items: [
     {
@@ -278,8 +293,8 @@ describe("Fulfillment & PAY_AT_STORE", () => {
         customerName: "T",
         phone: "9876543210",
         fulfillmentType: "PICKUP",
-        scheduledDate: "2026-12-01",
-        scheduledTime: "10:00 AM - 12:00 PM",
+        scheduledDate: FUTURE_SLOT.date,
+        scheduledTime: FUTURE_SLOT.time,
         paymentMethod: "COD",
         paymentStatus: "PENDING",
         inventoryStatus: "RESERVED",
@@ -309,8 +324,8 @@ describe("Fulfillment & PAY_AT_STORE", () => {
         phone: "9876543210",
         fulfillmentType: "DELIVERY",
         address: { addressLine: "123 St", city: "City", pincode: "600001" },
-        scheduledDate: "2026-12-01",
-        scheduledTime: "10:00 AM - 12:00 PM",
+        scheduledDate: FUTURE_SLOT.date,
+        scheduledTime: FUTURE_SLOT.time,
         paymentMethod: "COD",
         paymentStatus: "PENDING",
         inventoryStatus: "RESERVED",
@@ -480,8 +495,8 @@ describe("Fulfillment & PAY_AT_STORE", () => {
         customerName: "T",
         phone: "9876543210",
         fulfillmentType: "PICKUP",
-        scheduledDate: "2026-12-01",
-        scheduledTime: "10:00 AM - 12:00 PM",
+        scheduledDate: FUTURE_SLOT.date,
+        scheduledTime: FUTURE_SLOT.time,
         paymentMethod: "COD",
         paymentStatus: "PENDING",
         inventoryStatus: "RESERVED",
@@ -587,8 +602,8 @@ describe("Fulfillment & PAY_AT_STORE", () => {
         customerName: "T",
         phone: "9876543210",
         fulfillmentType: "PICKUP",
-        scheduledDate: "2026-12-01",
-        scheduledTime: "10:00 AM - 12:00 PM",
+        scheduledDate: FUTURE_SLOT.date,
+        scheduledTime: FUTURE_SLOT.time,
         paymentMethod: "PAY_AT_STORE",
         paymentStatus: "PENDING",
         inventoryStatus: "RESERVED",
@@ -627,8 +642,8 @@ describe("Fulfillment & PAY_AT_STORE", () => {
         customerName: "T",
         phone: "9876543210",
         fulfillmentType: "PICKUP",
-        scheduledDate: "2026-12-01",
-        scheduledTime: "10:00 AM - 12:00 PM",
+        scheduledDate: FUTURE_SLOT.date,
+        scheduledTime: FUTURE_SLOT.time,
         paymentMethod: "PAY_AT_STORE",
         paymentStatus: "PENDING",
         inventoryStatus: "RESERVED",
@@ -675,8 +690,8 @@ describe("Fulfillment & PAY_AT_STORE", () => {
         customerName: "T",
         phone: "9876543210",
         fulfillmentType: "PICKUP",
-        scheduledDate: "2026-12-01",
-        scheduledTime: "10:00 AM - 12:00 PM",
+        scheduledDate: FUTURE_SLOT.date,
+        scheduledTime: FUTURE_SLOT.time,
         paymentMethod: "PAY_AT_STORE",
         paymentStatus: "PENDING",
         inventoryStatus: "RESERVED",
@@ -726,8 +741,8 @@ describe("Fulfillment & PAY_AT_STORE", () => {
         customerName: "T",
         phone: "9876543210",
         fulfillmentType: "PICKUP",
-        scheduledDate: "2026-12-01",
-        scheduledTime: "10:00 AM - 12:00 PM",
+        scheduledDate: FUTURE_SLOT.date,
+        scheduledTime: FUTURE_SLOT.time,
         paymentMethod: "COD",
         paymentStatus: "PENDING",
         inventoryStatus: "RESERVED",

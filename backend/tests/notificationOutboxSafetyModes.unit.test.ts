@@ -52,6 +52,11 @@ vi.mock("../src/services/uatSafetyLog.js", () => ({
 let uatBlocked = false;
 vi.mock("../src/config/uatSafeMode.js", () => ({
   isUatExternalSideEffectsBlocked: () => uatBlocked,
+  isUatSafeModeEnabled: () => uatBlocked,
+}));
+
+vi.mock("../src/config/stagingSafety.js", () => ({
+  isStagingSafeModeEnabled: () => false,
 }));
 
 let emailDeliveryBlocked = false;

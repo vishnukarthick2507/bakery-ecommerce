@@ -1,4 +1,5 @@
 import { URL } from "node:url";
+import { isStagingSafeModeEnabled } from "./stagingSafety.js";
 
 export const REQUIRED_UAT_DB_NAME = "bluebell_whatsapp_uat";
 export const REQUIRED_UAT_DB_PORT = 27018;
@@ -171,12 +172,18 @@ export function assertUatSafeModeConfig(): void {
   }
 }
 
+/**
+ * Central guard for blocking real external side effects in safety modes.
+ * True when UAT_SAFE_MODE or STAGING_SAFE_MODE is enabled.
+ * Preserves existing UAT behavior and extends protection to staging.
+ */
 export function isUatExternalSideEffectsBlocked(): boolean {
-  return isUatSafeModeEnabled();
+  return isUatSafeModeEnabled() || isStagingSafeModeEnabled();
 }
 
 export function assertNotUatSafeModeExternalSideEffect(action: string): void {
   if (isUatExternalSideEffectsBlocked()) {
-    throw new Error(`External side effect blocked in UAT_SAFE_MODE: ${action}`);
+    const mode = isUatSafeModeEnabled() ? "UAT_SAFE_MODE" : "STAGING_SAFE_MODE";
+    throw new Error(`External side effect blocked in ${mode}: ${action}`);
   }
 }

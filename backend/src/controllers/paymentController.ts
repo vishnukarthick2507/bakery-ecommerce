@@ -19,8 +19,10 @@ import {
   getRazorpayKeyId,
   getRazorpayKeySecret,
 } from "../services/razorpay.js";
-import { isUatExternalSideEffectsBlocked } from "../config/uatSafeMode.js";
+import { isUatSafeModeEnabled } from "../config/uatSafeMode.js";
+import { isStagingSafeModeEnabled } from "../config/stagingSafety.js";
 import { logUatSuppressed } from "../services/uatSafetyLog.js";
+import { assertRazorpayStagingSafety } from "../services/razorpay.js";
 
 /*
 |--------------------------------------------------------------------------
@@ -370,19 +372,36 @@ async function createRazorpayAttempt(
 |--------------------------------------------------------------------------
 */
 
+function blockUnsafeRazorpay(res: Response, action: string): boolean {
+  if (isUatSafeModeEnabled()) {
+    logUatSuppressed(action);
+    res.status(403).json({
+      message: "Live Razorpay payment operations are blocked in UAT_SAFE_MODE.",
+      code: "UAT_SAFE_MODE_EXTERNAL_BLOCKED",
+    });
+    return true;
+  }
+  if (isStagingSafeModeEnabled()) {
+    try {
+      assertRazorpayStagingSafety();
+    } catch {
+      res.status(403).json({
+        message:
+          "Razorpay live credentials are not allowed in STAGING_SAFE_MODE. Configure Razorpay test credentials.",
+        code: "STAGING_SAFE_MODE_RAZORPAY_BLOCKED",
+      });
+      return true;
+    }
+  }
+  return false;
+}
+
 export const createPaymentOrder = async (
   req: AuthRequest,
   res: Response,
 ): Promise<void> => {
   try {
-    if (isUatExternalSideEffectsBlocked()) {
-      logUatSuppressed("razorpay.create_payment_order");
-      res.status(403).json({
-        message: "Live Razorpay payment operations are blocked in UAT_SAFE_MODE.",
-        code: "UAT_SAFE_MODE_EXTERNAL_BLOCKED",
-      });
-      return;
-    }
+    if (blockUnsafeRazorpay(res, "razorpay.create_payment_order")) return;
     const parsed =
       createPaymentOrderSchema.safeParse(req.body);
 
@@ -512,14 +531,7 @@ export const retryPayment = async (
   res: Response,
 ): Promise<void> => {
   try {
-    if (isUatExternalSideEffectsBlocked()) {
-      logUatSuppressed("razorpay.retry_payment");
-      res.status(403).json({
-        message: "Live Razorpay payment operations are blocked in UAT_SAFE_MODE.",
-        code: "UAT_SAFE_MODE_EXTERNAL_BLOCKED",
-      });
-      return;
-    }
+    if (blockUnsafeRazorpay(res, "razorpay.retry_payment")) return;
     const parsed =
       createPaymentOrderSchema.safeParse(req.body);
 
@@ -627,14 +639,7 @@ export const verifyPayment = async (
   res: Response,
 ): Promise<void> => {
   try {
-    if (isUatExternalSideEffectsBlocked()) {
-      logUatSuppressed("razorpay.verify_payment");
-      res.status(403).json({
-        message: "Live Razorpay payment verification is blocked in UAT_SAFE_MODE.",
-        code: "UAT_SAFE_MODE_EXTERNAL_BLOCKED",
-      });
-      return;
-    }
+    if (blockUnsafeRazorpay(res, "razorpay.verify_payment")) return;
     const parsed =
       verifyPaymentSchema.safeParse(req.body);
 
@@ -762,13 +767,25 @@ export const handleWebhook = async (
   req: Request,
   res: Response,
 ): Promise<void> => {
-  if (isUatExternalSideEffectsBlocked()) {
+  if (isUatSafeModeEnabled()) {
     logUatSuppressed("razorpay.webhook");
     res.status(403).json({
       message: "Live Razorpay webhook processing is blocked in UAT_SAFE_MODE.",
       code: "UAT_SAFE_MODE_EXTERNAL_BLOCKED",
     });
     return;
+  }
+  if (isStagingSafeModeEnabled()) {
+    try {
+      assertRazorpayStagingSafety();
+    } catch {
+      res.status(403).json({
+        message:
+          "Razorpay live credentials are not allowed in STAGING_SAFE_MODE. Configure Razorpay test credentials.",
+        code: "STAGING_SAFE_MODE_RAZORPAY_BLOCKED",
+      });
+      return;
+    }
   }
 
   const webhookSecret =

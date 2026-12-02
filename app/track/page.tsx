@@ -489,7 +489,9 @@ function TrackPageContent() {
                   <p className="mt-1 font-medium text-foreground">
                     {order.paymentMethod === 'COD'
                       ? 'Cash on Delivery'
-                      : 'Online Payment'}
+                      : order.paymentMethod === 'PAY_AT_STORE'
+                        ? 'Pay at Store'
+                        : 'Online Payment'}
                   </p>
                   <p className="mt-1 text-xs text-foreground">
                     {formatPaymentStatus(order.paymentStatus)}

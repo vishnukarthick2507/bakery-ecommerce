@@ -8,10 +8,11 @@ import { CustomCakeSubmissionIdempotency } from "../models/CustomCakeSubmissionI
 import { Order } from "../models/Order.js";
 
 import { generateOrderNumber } from "./orderController.js";
-import { validateSlot } from "../services/slotValidation.js";
+import { formatSlotDate, validateSlot } from "../services/slotValidation.js";
 import type { AuthRequest } from "../middleware/auth.js";
 import { grantConsent } from "../services/whatsappConsentService.js";
 import { notifyCustomerCustomCake } from "../services/customCakeNotifications.js";
+import { escapeRegex } from "../lib/regex.js";
 
 const customCakeRequestSchema = z.object({
   name: z.string().trim().min(2).max(100),
@@ -103,8 +104,20 @@ function normalizePhone(phone: string): string {
   return phone.replace(/\D/g, "").slice(-10);
 }
 
-function isRequestOwnedByCustomer(requestPhone: string, customerPhone: string): boolean {
-  return normalizePhone(requestPhone) !== "" && normalizePhone(requestPhone) === normalizePhone(customerPhone);
+function isRequestOwnedByCustomer(
+  request: { userId?: unknown; phone: string },
+  customer: { id: string; phone: string },
+): boolean {
+  // Once a request is linked to an account, ownership is by immutable account ID.
+  // Phone matching is retained only for legacy requests created before account linking.
+  if (request.userId) {
+    return String(request.userId) === customer.id;
+  }
+
+  return (
+    normalizePhone(request.phone) !== "" &&
+    normalizePhone(request.phone) === normalizePhone(customer.phone)
+  );
 }
 
 function generateReferenceNumber(): string {
@@ -188,7 +201,7 @@ function logCustomCakeAbuseEvent(event: string, meta: Record<string, unknown>) {
 */
 
 export const createCustomCakeRequest = async (
-  req: Request,
+  req: AuthRequest,
   res: Response,
 ): Promise<void> => {
   try {
@@ -231,6 +244,7 @@ export const createCustomCakeRequest = async (
         try {
           request = await CustomCakeRequest.create({
             ...requestData,
+            ...(req.customer?.id ? { userId: req.customer.id } : {}),
             referenceNumber: generateReferenceNumber(),
           });
           break;
@@ -491,13 +505,20 @@ export const getMyCustomCakeRequests = async (
     }
 
     const phone = normalizePhone(req.customer.phone || "");
-    if (!phone) {
-      res.status(400).json({ message: "Customer phone number is required" });
-      return;
-    }
+
+    // Linked requests belong to the account ID. Phone matching is limited to
+    // legacy guest requests that have no account link.
+    const legacyPhoneMatches = phone
+      ? [{ phone }, { phone: req.customer.phone }]
+      : [];
 
     const requests = await CustomCakeRequest.find({
-      $or: [{ phone }, { phone: req.customer.phone }],
+      $or: [
+        { userId: req.customer.id },
+        ...(legacyPhoneMatches.length
+          ? [{ userId: null, $or: legacyPhoneMatches }]
+          : []),
+      ],
     })
       .sort({ createdAt: -1 })
       .lean();
@@ -538,7 +559,7 @@ export const getCustomCakeRequestById = async (
       return;
     }
 
-    if (req.customer && isRequestOwnedByCustomer(request.phone, req.customer.phone || "")) {
+    if (req.customer && isRequestOwnedByCustomer(request, req.customer)) {
       res.status(200).json({ request });
       return;
     }
@@ -602,11 +623,12 @@ export const getAllCustomCakeRequests = async (
     const filter: Record<string, unknown> = {};
 
     if (searchTerm) {
+      const escapedSearch = escapeRegex(searchTerm);
       filter.$or = [
-        { name: { $regex: searchTerm, $options: "i" } },
-        { phone: { $regex: searchTerm, $options: "i" } },
-        { referenceNumber: { $regex: searchTerm, $options: "i" } },
-        { flavour: { $regex: searchTerm, $options: "i" } },
+        { name: { $regex: escapedSearch, $options: "i" } },
+        { phone: { $regex: escapedSearch, $options: "i" } },
+        { referenceNumber: { $regex: escapedSearch, $options: "i" } },
+        { flavour: { $regex: escapedSearch, $options: "i" } },
       ];
     }
 
@@ -660,7 +682,11 @@ export const updateCustomCakeRequestStatus = async (
   res: Response,
 ): Promise<void> => {
   try {
-    const { id } = req.params;
+    const id = String(req.params.id ?? "").trim();
+    if (!mongoose.isValidObjectId(id)) {
+      res.status(400).json({ message: "Invalid request ID" });
+      return;
+    }
 
     const parsed = updateStatusSchema.safeParse(req.body);
 
@@ -725,7 +751,11 @@ export const proposeProposal = async (
       return;
     }
 
-    const { id } = req.params;
+    const id = String(req.params.id ?? "").trim();
+    if (!mongoose.isValidObjectId(id)) {
+      res.status(400).json({ message: "Invalid request ID" });
+      return;
+    }
 
     const parsed = proposeProposalSchema.safeParse(req.body);
 
@@ -740,18 +770,20 @@ export const proposeProposal = async (
     const { proposedPrice, proposedDeliveryDate, proposedDeliveryTime, adminNotes } =
       parsed.data;
 
-    // Validate delivery date is valid and not in the past
-    const deliveryDate = new Date(proposedDeliveryDate);
-    if (isNaN(deliveryDate.getTime())) {
+    // Validate calendar date without local timezone roll-over and compare in Asia/Kolkata.
+    const deliveryDate = new Date(`${proposedDeliveryDate}T00:00:00.000Z`);
+    if (
+      isNaN(deliveryDate.getTime()) ||
+      deliveryDate.toISOString().slice(0, 10) !== proposedDeliveryDate
+    ) {
       res.status(400).json({
         message: "Invalid delivery date",
       });
       return;
     }
 
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    if (deliveryDate < today) {
+    const todayKolkata = formatSlotDate(new Date());
+    if (proposedDeliveryDate < todayKolkata) {
       res.status(400).json({
         message: "Delivery date must be today or in the future",
       });
@@ -846,7 +878,11 @@ export const respondProposal = async (
       return;
     }
 
-    const { id } = req.params;
+    const id = String(req.params.id ?? "").trim();
+    if (!mongoose.isValidObjectId(id)) {
+      res.status(400).json({ message: "Invalid request ID" });
+      return;
+    }
 
     const parsed = respondProposalSchema.safeParse(req.body);
 
@@ -870,7 +906,7 @@ export const respondProposal = async (
     }
 
     // Only the customer whose phone matches the request can respond
-    if (!isRequestOwnedByCustomer(request.phone, req.customer.phone || "")) {
+    if (!isRequestOwnedByCustomer(request, { id: req.customer.id, phone: req.customer.phone || "" })) {
       res.status(403).json({
         message: "You are not authorized to respond to this request",
       });

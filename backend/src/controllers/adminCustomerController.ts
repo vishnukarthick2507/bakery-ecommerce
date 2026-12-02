@@ -1,8 +1,10 @@
 import type { Request, Response } from "express";
+import mongoose from "mongoose";
 import { z } from "zod";
 
 import { User } from "../models/User.js";
 import type { AuthRequest } from "../middleware/auth.js";
+import { escapeRegex } from "../lib/regex.js";
 
 const customerPaginationSchema = z.object({
   page: z.string().optional(),
@@ -46,10 +48,11 @@ export const getAllCustomers = async (
     const filter: Record<string, unknown> = {};
 
     if (searchTerm) {
+      const escapedSearch = escapeRegex(searchTerm);
       filter.$or = [
-        { name: { $regex: searchTerm, $options: "i" } },
-        { email: { $regex: searchTerm, $options: "i" } },
-        { phone: { $regex: searchTerm, $options: "i" } },
+        { name: { $regex: escapedSearch, $options: "i" } },
+        { email: { $regex: escapedSearch, $options: "i" } },
+        { phone: { $regex: escapedSearch, $options: "i" } },
       ];
     }
 
@@ -138,7 +141,7 @@ export const toggleCustomerActive = async (
       return;
     }
 
-    if (!mongooseIsValidObjectId(customerId)) {
+    if (!mongoose.isValidObjectId(customerId)) {
       res.status(400).json({ message: "Invalid customer ID" });
       return;
     }
@@ -174,8 +177,3 @@ export const toggleCustomerActive = async (
     res.status(500).json({ message: "Unable to update customer" });
   }
 };
-
-function mongooseIsValidObjectId(id: string): boolean {
-  const mongoose = require("mongoose");
-  return mongoose.Types.ObjectId.isValid(id);
-}

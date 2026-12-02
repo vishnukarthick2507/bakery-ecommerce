@@ -12,6 +12,7 @@ import {
   recordInventoryMovement,
 } from "../services/inventory.js";
 import type { AuthRequest } from "../middleware/auth.js";
+import { escapeRegex } from "../lib/regex.js";
 
 const productSchema = z.object({
   name: z.string().trim().min(1),
@@ -66,6 +67,44 @@ const updateProductSchema = productSchema
 |--------------------------------------------------------------------------
 */
 
+export const PUBLIC_PRODUCT_FIELDS =
+  "name slug description price category images availability preparationTime";
+
+export const PUBLIC_PRODUCT_ALLOWED_KEYS = [
+  "name",
+  "slug",
+  "description",
+  "price",
+  "category",
+  "images",
+  "availability",
+  "preparationTime",
+] as const;
+
+const INTERNAL_PRODUCT_FIELDS = [
+  "stock",
+  "cost",
+  "reorderLevel",
+  "leadTimeDays",
+  "supplier",
+  "inventory",
+  "notes",
+  "adminNotes",
+] as const;
+
+export function pickPublicProduct<T extends Record<string, unknown>>(product: T): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if ("_id" in product) out._id = (product as Record<string, unknown>)._id;
+  for (const key of PUBLIC_PRODUCT_ALLOWED_KEYS) {
+    if (key in product) out[key] = (product as Record<string, unknown>)[key];
+  }
+  return out;
+}
+
+export function assertNoInternalProductFields(obj: Record<string, unknown>): string[] {
+  return INTERNAL_PRODUCT_FIELDS.filter((field) => field in obj);
+}
+
 const productPaginationSchema = z
   .object({
     page: z.string().optional(),
@@ -116,7 +155,7 @@ export const getProducts = async (
       includeInactive === "true" ? {} : { active: true };
 
     if (search) {
-      const searchTerm = search.trim();
+      const searchTerm = escapeRegex(search.trim());
       filter.$or = [
         { name: { $regex: searchTerm, $options: "i" } },
         { slug: { $regex: searchTerm, $options: "i" } },
@@ -125,7 +164,11 @@ export const getProducts = async (
     }
 
     const countQuery = Product.countDocuments(filter);
-    const findQuery = Product.find(filter).sort({ createdAt: -1 }).lean();
+    const findQuery = (includeInactive === "true"
+      ? Product.find(filter)
+      : Product.find(filter).select(PUBLIC_PRODUCT_FIELDS))
+      .sort({ createdAt: -1 })
+      .lean();
 
     if (hasPagination) {
       const safePage = Math.max(1, pageNum);
@@ -136,10 +179,14 @@ export const getProducts = async (
     }
 
     const [products, total] = await Promise.all([findQuery, countQuery]);
+    const isPublicList = includeInactive !== "true";
+    const safeProducts = isPublicList
+      ? (products as Record<string, unknown>[]).map(pickPublicProduct)
+      : products;
 
     if (hasPagination) {
       res.status(200).json({
-        products,
+        products: safeProducts,
         pagination: {
           page: Math.max(1, pageNum),
           limit: Math.min(100, Math.max(1, limitNum)),
@@ -148,7 +195,7 @@ export const getProducts = async (
         },
       });
     } else {
-      res.status(200).json(products);
+      res.status(200).json(safeProducts);
     }
   } catch (error) {
     console.error(
@@ -189,7 +236,7 @@ export const getProductBySlug = async (
     const product = await Product.findOne({
       slug,
       active: true,
-    }).lean();
+    }).select(PUBLIC_PRODUCT_FIELDS).lean();
 
     if (!product) {
       res.status(404).json({
@@ -198,7 +245,7 @@ export const getProductBySlug = async (
       return;
     }
 
-    res.status(200).json(product);
+    res.status(200).json(pickPublicProduct(product as Record<string, unknown>));
   } catch (error) {
     console.error("Get product by slug failed:", error);
 
@@ -236,7 +283,7 @@ export const getProductById = async (
     const product = await Product.findOne({
       _id: productId,
       active: true,
-    }).lean();
+    }).select(PUBLIC_PRODUCT_FIELDS).lean();
 
     if (!product) {
       res.status(404).json({
@@ -246,7 +293,7 @@ export const getProductById = async (
       return;
     }
 
-    res.status(200).json(product);
+    res.status(200).json(pickPublicProduct(product as Record<string, unknown>));
   } catch (error) {
     console.error(
       "Get product failed:",

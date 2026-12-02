@@ -91,7 +91,7 @@ const stepIndex = (key: Step) => STEPS.findIndex((s) => s.key === key)
 
 export default function CheckoutPage() {
   const router = useRouter()
-  const { items, pricing, clear } = useCart()
+  const { items, pricing, clear, catalogStatus, hydrated } = useCart()
 
   const [fulfilment, setFulfilment] =
     useState<'delivery' | 'pickup'>('delivery')
@@ -248,6 +248,48 @@ export default function CheckoutPage() {
     )
   }
 
+  if (!hydrated || catalogStatus === 'loading') {
+    return (
+      <main className="mx-auto max-w-3xl px-4 py-20 sm:px-6">
+        <div className="rounded-[2rem] border border-border bg-card p-12 text-center shadow-sm">
+          <p className="text-muted-foreground">Loading your cart…</p>
+        </div>
+      </main>
+    )
+  }
+
+  if (catalogStatus === 'failed') {
+    return (
+      <main className="mx-auto max-w-3xl px-4 py-20 sm:px-6">
+        <div className="rounded-[2rem] border border-border bg-card p-12 text-center shadow-sm">
+          <h1 className="text-2xl font-semibold text-primary">Unable to load cart</h1>
+          <p className="mt-4 text-muted-foreground">
+            We couldn&apos;t verify your cart items right now. Please refresh and try again.
+          </p>
+        </div>
+      </main>
+    )
+  }
+
+  if (catalogStatus === 'loaded' && pricing.lines.length !== items.length) {
+    return (
+      <main className="mx-auto max-w-3xl px-4 py-20 sm:px-6">
+        <div className="rounded-[2rem] border border-border bg-card p-12 text-center shadow-sm">
+          <h1 className="text-2xl font-semibold text-primary">Your cart needs attention</h1>
+          <p className="mt-4 text-muted-foreground">
+            Some cart items are unavailable or could not be verified. Please review your cart before checkout.
+          </p>
+          <Link
+            href="/cart"
+            className="mt-8 inline-flex items-center justify-center rounded-xl bg-caramel px-8 py-3.5 font-medium text-caramel-foreground shadow-sm hover:bg-caramel/90 transition-colors"
+          >
+            Review Cart
+          </Link>
+        </div>
+      </main>
+    )
+  }
+
   const clearFieldError = (field: string) => {
     setFieldErrors((prev) => {
       const next = { ...prev }
@@ -397,6 +439,11 @@ export default function CheckoutPage() {
       return
     }
 
+    if (catalogStatus !== 'loaded' || pricing.lines.length !== items.length) {
+      setError('Your cart could not be verified. Please review your cart and try again.')
+      return
+    }
+
     let hasError = false
     const nextFieldErrors: Record<string, string> = {}
 
@@ -541,23 +588,12 @@ export default function CheckoutPage() {
 
               whatsappConsent,
 
-              items: items.map((item) => {
-                const line = pricing.lines.find(
-                  (line) =>
-                    line.item.productId ===
-                      item.productId &&
-                    line.item.variantId ===
-                      item.variantId,
-                )
-
-                return {
-                  productId: item.productId,
-                  productName:
-                    line?.product.name || 'Product',
-                  variantId: item.variantId,
-                  quantity: item.quantity,
-                }
-              }),
+              items: pricing.lines.map((line) => ({
+                productId: line.item.productId,
+                productName: line.product.name,
+                variantId: line.item.variantId,
+                quantity: line.item.quantity,
+              })),
             }),
           },
         )
@@ -806,12 +842,27 @@ export default function CheckoutPage() {
                 <button
                   type="button"
                   onClick={() => {
+                    const stepErrors: Record<string, string> = {}
+                    if (!customerName.trim()) {
+                      stepErrors.customerName = 'Please enter your full name.'
+                    }
+                    if (
+                      !isAuthenticated &&
+                      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail.trim())
+                    ) {
+                      stepErrors.customerEmail = 'Enter a valid email address.'
+                    }
                     const phoneError = validatePhone(phone)
                     if (phoneError) {
-                      setFieldErrors({ phone: phoneError })
+                      stepErrors.phone = phoneError
+                    }
+                    if (Object.keys(stepErrors).length > 0) {
+                      setFieldErrors((current) => ({ ...current, ...stepErrors }))
                       setActiveStep('details')
                       return
                     }
+                    clearFieldError('customerName')
+                    clearFieldError('customerEmail')
                     clearFieldError('phone')
                     setActiveStep('fulfilment')
                   }}
@@ -1462,10 +1513,6 @@ export default function CheckoutPage() {
                   ? 'Place Order & Pay Online'
                   : 'Place Order'}
           </button>
-
-          <p className="mt-5 text-center text-xs text-muted-foreground">
-            Your order will be securely saved to our system.
-          </p>
 
           <p className="mt-5 text-center text-xs text-muted-foreground">
             Your order will be securely saved to our system.

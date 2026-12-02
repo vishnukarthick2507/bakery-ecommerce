@@ -36,6 +36,7 @@ let mongo: MongoMemoryReplSet;
 function restoreEnv() {
   process.env = { ...ORIGINAL_ENV };
   delete process.env.UAT_SAFE_MODE;
+  delete process.env.STAGING_SAFE_MODE;
 }
 
 function mockRes(status = 200) {

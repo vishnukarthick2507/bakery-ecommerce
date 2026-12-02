@@ -185,9 +185,12 @@ function AdminCustomCakesPage() {
   }
 
   useEffect(() => {
-    fetchRequests()
+    const timer = window.setTimeout(() => {
+      void fetchRequests()
+    }, search ? 250 : 0)
+    return () => window.clearTimeout(timer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page, limit])
+  }, [page, limit, search])
 
   async function updateStatus(
     requestId: string,
@@ -359,7 +362,10 @@ function AdminCustomCakesPage() {
               <input
                 type="search"
                 value={search}
-                onChange={(event) => setSearch(event.target.value)}
+                onChange={(event) => {
+                  setSearch(event.target.value)
+                  setPage(1)
+                }}
                 placeholder="Name, phone, reference number"
                 className="h-11 rounded-xl border border-border bg-card px-3 font-normal outline-none focus:ring-2 focus:ring-caramel"
               />

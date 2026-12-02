@@ -105,8 +105,8 @@ function AdminSettingsPage() {
           deliveryEnabled: form.deliveryEnabled,
           pickupEnabled: form.pickupEnabled,
           closedMessage: form.closedMessage.trim(),
-          ...(form.reopenAt ? { reopenAt: form.reopenAt } : {}),
-          ...(form.codMaxAmount !== '' ? { codMaxAmount: Number(form.codMaxAmount) } : {}),
+          reopenAt: form.reopenAt ? form.reopenAt : null,
+          codMaxAmount: form.codMaxAmount !== '' ? Number(form.codMaxAmount) : null,
         }),
       })
 
