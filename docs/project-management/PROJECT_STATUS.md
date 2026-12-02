@@ -57,12 +57,12 @@ The feature list describes implemented application scope; it does not certify th
 | PR state | **OPEN · DRAFT · NOT MERGED** |
 | PR base | `main` |
 | PR head branch | `fix/api-product-data-access` |
-| Current PR head | `e97bbaa29e1e282d0b3770b063503ed9d28dfc31` |
+| Latest staging-hardening code commit pushed to PR | `e97bbaa29e1e282d0b3770b063503ed9d28dfc31` |
 | Latest commit message | `fix(staging): add safe staging mode and public product sanitization` |
 | Parent commit | `c413793f8c594278b1283c7764333dce726a44b5` |
 | Reported local working branch at commit time | `fix/pr4-unknown-product-stock` |
 
-The local working-branch name and GitHub PR head-branch name differ. The commit was pushed to the existing PR head branch; the GitHub PR now points to `e97bbaa...`.
+The local working-branch name and GitHub PR head-branch name differ. The staging-hardening code commit `e97bbaa...` was pushed to the existing PR head branch. This status document is maintained through a subsequent docs-only commit on that same PR branch; consult live PR metadata for the exact latest branch HEAD.
 
 ### Latest CI snapshot
 
@@ -125,7 +125,7 @@ The following results were reported from the local checkout after the implementa
 
 Playwright reported intermittent non-failing Mongoose buffering/hydration log noise. The 4 skipped tests remain skipped; this report does not interpret them as passed.
 
-The current pushed commit is `e97bbaa...`. The separate GitHub Actions run for that current head was still queued/in progress at the latest live check; its final result must be recorded after completion.
+The staging-hardening code commit is `e97bbaa...`. The separate GitHub Actions run for that code commit was queued/in progress at the latest live check; record its final result after completion. Subsequent status-document-only commits may advance the PR branch HEAD without changing the implementation code.
 
 ## 6. Render and MongoDB infrastructure evidence
 
