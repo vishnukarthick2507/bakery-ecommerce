@@ -14,7 +14,7 @@ import { Eye, EyeOff } from 'lucide-react'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 
-type AuthMode = 'login' | 'register'
+type AuthMode = 'login' | 'register' | 'forgot-password'
 type AuthMethod = 'password' | 'email-otp'
 type OtpStep = 'send' | 'verify' | 'register'
 
@@ -47,12 +47,14 @@ export function CustomerAuthForm({ mode }: { mode: AuthMode }) {
 
   // ---- Auth method: Password vs Email OTP ----
   const [authMethod, setAuthMethod] = useState<AuthMethod>(
-    mode === 'register' ? 'email-otp' : 'password',
+    mode === 'register' || mode === 'forgot-password' ? 'email-otp' : 'password',
   )
 
   // ---- OTP flow state ----
   const [otpStep, setOtpStep] = useState<OtpStep>('send')
-  const [otpPurpose, setOtpPurpose] = useState<'LOGIN' | 'REGISTER' | 'AUTH' | 'GUEST_CHECKOUT' | 'PASSWORD_RESET'>('AUTH')
+  const [otpPurpose, setOtpPurpose] = useState<'LOGIN' | 'REGISTER' | 'AUTH' | 'GUEST_CHECKOUT' | 'PASSWORD_RESET'>(
+    mode === 'forgot-password' ? 'PASSWORD_RESET' : 'AUTH',
+  )
   const [otp, setOtp] = useState('')
   const [email, setEmail] = useState('')
   const [name, setName] = useState('')
@@ -92,7 +94,15 @@ export function CustomerAuthForm({ mode }: { mode: AuthMode }) {
     [],
   )
 
+  const isResetFlowActive = mode === 'forgot-password' || otpPurpose === 'PASSWORD_RESET'
+
   const switchAuthMethod = (method: AuthMethod) => {
+    // Prevent accidental conversion of an active password-reset flow into
+    // ordinary auth. This can occur when reset is initiated from the login
+    // form and method toggles are still visible.
+    if (mode === 'forgot-password' || otpPurpose === 'PASSWORD_RESET') {
+      return
+    }
     setAuthMethod(method)
     setOtpStep('send')
     setOtp('')
@@ -177,6 +187,7 @@ export function CustomerAuthForm({ mode }: { mode: AuthMode }) {
   const isOtpFlow = authMethod === 'email-otp'
   const isLogin = mode === 'login'
   const isRegister = mode === 'register'
+  const isForgotPassword = mode === 'forgot-password'
 
   const isValidIndianPhone = (raw: string): boolean => {
     const cleaned = raw.replace(/\s+/g, "").replace(/-/g, "")
@@ -395,21 +406,28 @@ export function CustomerAuthForm({ mode }: { mode: AuthMode }) {
       return
     }
 
+    const isResetFlow = otpPurpose === 'PASSWORD_RESET' || isForgotPassword
+
     // When the registration form was already submitted, the backend created
     // the OTP session with purpose "REGISTER"; re-sending here should reuse
     // the same purpose so verification matches.
     const purpose: 'LOGIN' | 'REGISTER' | 'AUTH' | 'GUEST_CHECKOUT' | 'PASSWORD_RESET' =
-      mode === 'register' ? 'REGISTER' : 'LOGIN'
+      isResetFlow ? 'PASSWORD_RESET' : mode === 'register' ? 'REGISTER' : 'LOGIN'
 
     setOtpPurpose(purpose)
 
     setSubmitting(true)
     try {
-      const response = await fetch('/api/auth/otp/send', {
+      const endpoint = isResetFlow ? '/api/auth/forgot-password' : '/api/auth/otp/send'
+      const body = isResetFlow
+        ? { email: cleanEmail(email) }
+        : { email: cleanEmail(email), purpose }
+
+      const response = await fetch(endpoint, {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: cleanEmail(email), purpose }),
+        body: JSON.stringify(body),
       })
       const data = await readJsonSafe(response)
       if (!response.ok) {
@@ -422,7 +440,9 @@ export function CustomerAuthForm({ mode }: { mode: AuthMode }) {
           setResendCooldown(payload.retryAfter)
           startResendCooldownTimer()
           throw new Error(
-            `Please wait ${payload.retryAfter}s before resending OTP.`,
+            isResetFlow
+              ? `Please wait ${payload.retryAfter}s before requesting another reset code.`
+              : `Please wait ${payload.retryAfter}s before resending OTP.`,
           )
         }
         throw new Error(
@@ -431,7 +451,14 @@ export function CustomerAuthForm({ mode }: { mode: AuthMode }) {
       }
       setOtp('')
       setOtpStep('verify')
-      toast.success('OTP sent to your email address.')
+      const payload = data as { message?: string } | null
+      toast.success(
+        isResetFlow
+          ? (typeof payload?.message === 'string' && payload.message
+              ? payload.message
+              : 'If an account exists for this email, a verification code has been sent.')
+          : 'OTP sent to your email address.',
+      )
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to send OTP.'
       setFieldErrors({ email: msg })
@@ -471,7 +498,9 @@ export function CustomerAuthForm({ mode }: { mode: AuthMode }) {
 
     setSubmitting(true)
     try {
-      const response = await fetch('/api/auth/otp/verify', {
+      const isResetOtp = otpPurpose === 'PASSWORD_RESET'
+      const endpoint = isResetOtp ? '/api/auth/verify-reset-otp' : '/api/auth/otp/verify'
+      const response = await fetch(endpoint, {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
@@ -483,6 +512,12 @@ export function CustomerAuthForm({ mode }: { mode: AuthMode }) {
         throw new Error(
           otpErrorMessage(response.status, payload?.message ?? '', payload?.code),
         )
+      }
+
+      if (isResetOtp) {
+        toast.success('Reset code verified. Set your new password.')
+        router.push('/account/reset-password')
+        return
       }
 
       const redirectTo = (data as { redirectTo?: string })?.redirectTo
@@ -607,12 +642,25 @@ export function CustomerAuthForm({ mode }: { mode: AuthMode }) {
         body: JSON.stringify({ email: cleanEmail(email) }),
       })
       const data = await readJsonSafe(response)
+      const payload = data as { message?: string; retryAfter?: number } | null
       if (!response.ok) {
-        throw new Error((data as { message?: string })?.message || 'Unable to process request.')
+        if (response.status === 429 && payload?.retryAfter) {
+          setResendCooldown(payload.retryAfter)
+          startResendCooldownTimer()
+          throw new Error(`Please wait ${payload.retryAfter}s before requesting another reset code.`)
+        }
+        throw new Error(payload?.message || 'Unable to process request.')
       }
 
+      setAuthMethod('email-otp')
+      setOtpPurpose('PASSWORD_RESET')
       setOtpStep('verify')
-      toast.success('If an account exists for this email, a verification code has been sent.')
+      setOtp('')
+      toast.success(
+        typeof payload?.message === 'string' && payload.message
+          ? payload.message
+          : 'If an account exists for this email, a verification code has been sent.',
+      )
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to process request.'
       setFieldErrors({ email: msg })
@@ -698,12 +746,18 @@ export function CustomerAuthForm({ mode }: { mode: AuthMode }) {
             {brandName}
           </p>
           <h1 className="mt-1 font-heading text-3xl sm:text-4xl font-semibold text-primary tracking-tight">
-            {isRegister ? 'Create your account' : 'Welcome back'}
+            {isRegister
+              ? 'Create your account'
+              : isForgotPassword
+                ? 'Reset your password'
+                : 'Welcome back'}
           </h1>
           <p className="mt-3 text-sm text-foreground leading-relaxed">
             {isRegister
               ? 'Join us and save your favourite cakes for faster checkout.'
-              : 'Sign in to view your orders and account details.'}
+              : isForgotPassword
+                ? 'Enter your email address and we’ll send a verification code if an account exists.'
+                : 'Sign in to view your orders and account details.'}
           </p>
         </div>
 
@@ -714,34 +768,36 @@ export function CustomerAuthForm({ mode }: { mode: AuthMode }) {
         )}
 
         {/* Auth method toggle */}
-        <div className="mb-8 flex flex-col sm:flex-row gap-2">
-          {isLogin ? (
+        {!isResetFlowActive && (
+          <div className="mb-8 flex flex-col sm:flex-row gap-2">
+            {isLogin ? (
+              <button
+                type="button"
+                onClick={() => switchAuthMethod('password')}
+                className={cn(
+                  'flex-1 rounded-xl border px-5 py-3 text-sm font-medium transition-all',
+                  authMethod === 'password'
+                    ? 'bg-caramel text-caramel-foreground border-caramel shadow-sm'
+                    : 'border-border text-muted-foreground hover:bg-cream hover:text-caramel hover:border-caramel/20',
+                )}
+              >
+                Password
+              </button>
+            ) : null}
             <button
               type="button"
-              onClick={() => switchAuthMethod('password')}
+              onClick={() => switchAuthMethod('email-otp')}
               className={cn(
                 'flex-1 rounded-xl border px-5 py-3 text-sm font-medium transition-all',
-                authMethod === 'password'
+                authMethod === 'email-otp'
                   ? 'bg-caramel text-caramel-foreground border-caramel shadow-sm'
                   : 'border-border text-muted-foreground hover:bg-cream hover:text-caramel hover:border-caramel/20',
               )}
             >
-              Password
+              Email OTP
             </button>
-          ) : null}
-          <button
-            type="button"
-            onClick={() => switchAuthMethod('email-otp')}
-            className={cn(
-              'flex-1 rounded-xl border px-5 py-3 text-sm font-medium transition-all',
-              authMethod === 'email-otp'
-                ? 'bg-caramel text-caramel-foreground border-caramel shadow-sm'
-                : 'border-border text-muted-foreground hover:bg-cream hover:text-caramel hover:border-caramel/20',
-            )}
-          >
-            Email OTP
-          </button>
-        </div>
+          </div>
+        )}
 
         {authMethod === 'password' ? (
           // ---- Password form ----
@@ -1106,11 +1162,11 @@ export function CustomerAuthForm({ mode }: { mode: AuthMode }) {
                     'transition-all active:scale-[0.98]',
                   )}
                 >
-                  {submitting ? 'Sending…' : 'Send OTP'}
+                  {submitting ? 'Sending…' : (isForgotPassword || otpPurpose === 'PASSWORD_RESET' ? 'Send reset code' : 'Send OTP')}
                 </button>
 
                 <p className="mt-3 text-sm text-foreground">
-                  A 6-digit code will be sent to your email address.
+                  A 6-digit verification code will be sent to your email address.
                 </p>
               </>
             ) : otpStep === 'verify' ? (
@@ -1163,7 +1219,7 @@ export function CustomerAuthForm({ mode }: { mode: AuthMode }) {
                     'transition-all active:scale-[0.98]',
                   )}
                 >
-                  {submitting ? 'Verifying…' : 'Verify OTP'}
+                  {submitting ? 'Verifying…' : (isForgotPassword || otpPurpose === 'PASSWORD_RESET' ? 'Verify reset code' : 'Verify OTP')}
                 </button>
 
                 <button
@@ -1180,7 +1236,7 @@ export function CustomerAuthForm({ mode }: { mode: AuthMode }) {
                   disabled={submitting || resendCooldown > 0}
                   className="w-full rounded-xl border border-border px-6 py-3 text-sm font-medium text-caramel-foreground hover:bg-cream/50 disabled:opacity-60 disabled:cursor-not-allowed transition-colors"
                 >
-                  {resendCooldown > 0 ? `Resend in ${resendCooldown}s` : 'Resend OTP'}
+                  {resendCooldown > 0 ? `Resend in ${resendCooldown}s` : (isForgotPassword || otpPurpose === 'PASSWORD_RESET' ? 'Resend reset code' : 'Resend OTP')}
                 </button>
               </>
             ) : (
@@ -1374,7 +1430,8 @@ export function CustomerAuthForm({ mode }: { mode: AuthMode }) {
           </div>
         )}
 
-        {/* Google OAuth divider */}
+        {!isForgotPassword && (
+          <>{/* Google OAuth divider */}
         <div className="mt-10 relative">
           <div className="absolute inset-0 flex items-center">
             <span className="w-full border-t border-border"></span>
@@ -1445,10 +1502,23 @@ export function CustomerAuthForm({ mode }: { mode: AuthMode }) {
             </>
           )}
         </button>
+          </>
+        )}
 
         <p className="mt-10 text-sm text-foreground text-center">
-          {isRegister ? 'Already have an account?' : 'New to Bluebell Bakehouse?'}{' '}
+          {isRegister
+            ? 'Already have an account?'
+            : isForgotPassword
+              ? 'Remember your password?'
+              : 'New to Bluebell Bakehouse?'}{' '}
           {isRegister ? (
+            <Link
+              className="font-medium text-primary underline-offset-4 hover:underline"
+              href="/account/login"
+            >
+              Sign in
+            </Link>
+          ) : isForgotPassword ? (
             <Link
               className="font-medium text-primary underline-offset-4 hover:underline"
               href="/account/login"

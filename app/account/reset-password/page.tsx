@@ -22,17 +22,22 @@ export default function ResetPasswordPage() {
   const [confirmPassword, setConfirmPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
 
+  function validatePassword(pw: string, confirm: string): string | null {
+    if (!pw || pw.length < 8) return 'Password must be at least 8 characters.'
+    if (pw.length > 72) return 'Password must be 72 characters or fewer.'
+    if (!/[A-Za-z]/.test(pw)) return 'Password must include at least one letter.'
+    if (!/\d/.test(pw)) return 'Password must include at least one number.'
+    if (pw !== confirm) return 'Passwords do not match.'
+    return null
+  }
+
   async function handleReset(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setError('')
 
-    if (!newPassword || newPassword.length < 8) {
-      setError('Password must be at least 8 characters.')
-      return
-    }
-
-    if (newPassword !== confirmPassword) {
-      setError('Passwords do not match.')
+    const validationError = validatePassword(newPassword, confirmPassword)
+    if (validationError) {
+      setError(validationError)
       return
     }
 
@@ -82,7 +87,7 @@ export default function ResetPasswordPage() {
           </div>
         )}
 
-        <form onSubmit={handleReset} className="mt-8 space-y-6">
+        <form onSubmit={handleReset} noValidate className="mt-8 space-y-6">
           <div>
             <label className="mb-2 block text-sm font-medium text-foreground">
               New password
