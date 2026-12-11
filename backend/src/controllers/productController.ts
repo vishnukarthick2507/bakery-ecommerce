@@ -4,8 +4,11 @@ import { z } from "zod";
 
 import { Product } from "../models/Product.js";
 import {
+  CLOUDINARY_PRODUCT_FOLDER,
   deleteAsset,
-  extractPublicId,
+  extractCloudinaryPublicId,
+  getConfiguredCloudName,
+  isAllowedCloudinaryAssetUrl,
   isCloudinaryConfigured,
 } from "../services/cloudinary.js";
 import {
@@ -24,7 +27,24 @@ const productSchema = z.object({
 
   category: z.string().trim().min(1),
 
-  images: z.array(z.string()).optional(),
+  images: z
+    .array(
+      z
+        .string()
+        .trim()
+        .url()
+        .max(500)
+        .refine(
+          (value) =>
+            isAllowedCloudinaryAssetUrl(value, {
+              cloudName: getConfiguredCloudName(),
+              folder: CLOUDINARY_PRODUCT_FOLDER,
+              resourceType: "image",
+            }),
+          { message: "Image URL must be a valid Cloudinary product asset URL" },
+        ),
+    )
+    .optional(),
 
   stock: z.number().int().min(0).optional(),
 
@@ -65,6 +85,9 @@ const updateProductSchema = productSchema
 | all products (existing behavior preserved).
 |--------------------------------------------------------------------------
 */
+
+const PUBLIC_PRODUCT_FIELDS =
+  "name slug description price category images availability preparationTime";
 
 const productPaginationSchema = z
   .object({
@@ -125,7 +148,13 @@ export const getProducts = async (
     }
 
     const countQuery = Product.countDocuments(filter);
-    const findQuery = Product.find(filter).sort({ createdAt: -1 }).lean();
+    const findQuery = Product.find(filter).sort({ createdAt: -1 });
+
+    // Public storefront reads must not expose internal inventory/cost fields.
+    // Authenticated admin includeInactive requests retain full fields.
+    if (includeInactive !== "true") {
+      findQuery.select(PUBLIC_PRODUCT_FIELDS);
+    }
 
     if (hasPagination) {
       const safePage = Math.max(1, pageNum);
@@ -135,7 +164,7 @@ export const getProducts = async (
       findQuery.skip(skip).limit(safeLimit);
     }
 
-    const [products, total] = await Promise.all([findQuery, countQuery]);
+    const [products, total] = await Promise.all([findQuery.lean(), countQuery]);
 
     if (hasPagination) {
       res.status(200).json({
@@ -189,7 +218,9 @@ export const getProductBySlug = async (
     const product = await Product.findOne({
       slug,
       active: true,
-    }).lean();
+    })
+      .select(PUBLIC_PRODUCT_FIELDS)
+      .lean();
 
     if (!product) {
       res.status(404).json({
@@ -236,7 +267,9 @@ export const getProductById = async (
     const product = await Product.findOne({
       _id: productId,
       active: true,
-    }).lean();
+    })
+      .select(PUBLIC_PRODUCT_FIELDS)
+      .lean();
 
     if (!product) {
       res.status(404).json({
@@ -547,9 +580,13 @@ export const updateProduct = async (
             continue;
           }
 
-          const publicId = extractPublicId(url);
+          const publicId = extractCloudinaryPublicId(url, {
+            cloudName: getConfiguredCloudName(),
+            folder: CLOUDINARY_PRODUCT_FOLDER,
+            resourceType: "image",
+          });
           if (publicId) {
-            await deleteAsset(publicId);
+            await deleteAsset(publicId, { expectedFolder: CLOUDINARY_PRODUCT_FOLDER });
           }
         } catch (cleanupError) {
           console.error(

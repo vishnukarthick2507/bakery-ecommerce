@@ -30,6 +30,8 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
+  delete process.env.EMAIL_EXTERNAL_DELIVERY_BLOCKED;
+  delete process.env.UAT_SAFE_MODE;
   await NotificationOutbox.deleteMany({});
   await WhatsAppConsent.deleteMany({});
 });
@@ -99,6 +101,63 @@ describe("enqueueNotification", () => {
 
     const count = await NotificationOutbox.countDocuments({ idempotencyKey: baseJob.idempotencyKey });
     expect(count).toBe(1);
+  });
+
+  it("F5: concurrent duplicate enqueue treats E11000 idempotency race as duplicate (no false failure)", async () => {
+    const key = "test-event-f5-race";
+    const [a, b] = await Promise.all([
+      enqueueNotification({ ...baseJob, idempotencyKey: key }),
+      enqueueNotification({ ...baseJob, idempotencyKey: key }),
+    ]);
+
+    const outcomes = [a, b].map((r) => `${r.enqueued}:${r.duplicate}`).sort();
+    expect(outcomes).toEqual(["false:true", "true:false"]);
+    expect(await NotificationOutbox.countDocuments({ idempotencyKey: key })).toBe(1);
+  });
+
+  it("F5: create E11000 on idempotencyKey is returned as duplicate (controller keeps cooldown)", async () => {
+    const key = "test-event-f5-e11000";
+    await enqueueNotification({ ...baseJob, idempotencyKey: key });
+    const realCreate = NotificationOutbox.create.bind(NotificationOutbox);
+    const createSpy = vi.spyOn(NotificationOutbox, "create").mockRejectedValueOnce(
+      Object.assign(new Error("E11000 duplicate key"), {
+        code: 11000,
+        keyPattern: { idempotencyKey: 1 },
+        keyValue: { idempotencyKey: key },
+      }),
+    );
+    const chain = { select: vi.fn().mockReturnThis(), lean: vi.fn().mockResolvedValue({ _id: "existing" }) };
+    const findSpy = vi.spyOn(NotificationOutbox, "findOne")
+      .mockReturnValueOnce({ lean: vi.fn().mockResolvedValue(null) } as any) // force race window
+      .mockReturnValueOnce(chain as any); // post-E11000 lookup
+
+    const result = await enqueueNotification({ ...baseJob, idempotencyKey: key });
+
+    expect(result).toEqual({ enqueued: false, duplicate: true });
+    expect(createSpy).toHaveBeenCalledTimes(1);
+    findSpy.mockRestore();
+    createSpy.mockRestore();
+    // real row still exists
+    expect(await NotificationOutbox.countDocuments({ idempotencyKey: key })).toBe(1);
+    void realCreate;
+  });
+
+  it("F5: unrelated E11000 is not treated as successful duplicate", async () => {
+    const key = "test-event-f5-unrelated";
+    const createSpy = vi.spyOn(NotificationOutbox, "create").mockRejectedValueOnce(
+      Object.assign(new Error("E11000 duplicate key"), {
+        code: 11000,
+        keyPattern: { someOtherField: 1 },
+        keyValue: { someOtherField: "x" },
+      }),
+    );
+    const findSpy = vi.spyOn(NotificationOutbox, "findOne").mockReturnValueOnce({ lean: vi.fn().mockResolvedValue(null) } as any);
+
+    const result = await enqueueNotification({ ...baseJob, idempotencyKey: key });
+
+    expect(result).toEqual({ enqueued: false, duplicate: false });
+    findSpy.mockRestore();
+    createSpy.mockRestore();
   });
 
   it("allows enqueue with different idempotencyKey", async () => {
@@ -996,5 +1055,608 @@ describe("getOutboxStats", () => {
 
     const stats = await getOutboxStats();
     expect(stats.PENDING).toBe(3);
+  });
+});
+describe("AUTH-008 F3 email completion safety", () => {
+  it("does not report SENT or retry when email provider accepted but markSent persistence fails (stale worker ownership)", async () => {
+    const prevOtpSecret = process.env.OTP_SECRET;
+    process.env.OTP_SECRET = "test-otp-secret-that-is-at-least-16-chars";
+    const emailService = await import("../src/services/emailService.js");
+    const sendSpy = vi.spyOn(emailService, "sendOtpEmail").mockResolvedValue({ ok: true } as any);
+
+    try {
+      const enc = (await import("../src/services/otpEmailEnvelope.js")).encryptRegistrationEmailPayload({
+        email: "f3-stale@example.com",
+        name: "F3 User",
+        phone: "9000000201",
+        password: "Secure1password",
+        otp: "123456",
+      });
+      await enqueueNotification({
+        idempotencyKey: "reg:f3-stale",
+        channel: "EMAIL",
+        recipient: "f3-stale@example.com",
+        params: [enc],
+        eventType: "REGISTRATION_OTP",
+      });
+      const job = await claimJob("worker-f3-a");
+      expect(job).not.toBeNull();
+
+      // Simulate lease loss: another worker now owns the row.
+      await NotificationOutbox.updateOne({ _id: job!._id }, { $set: { workerId: "worker-f3-b" } });
+
+      await processJob(job!);
+
+      const stored = await NotificationOutbox.findById(job!._id).lean();
+      // Stale worker must not overwrite newer worker state and must not send when ownership is lost.
+      expect(stored?.status).toBe("PROCESSING");
+      expect(stored?.workerId).toBe("worker-f3-b");
+      expect(sendSpy).not.toHaveBeenCalled();
+    } finally {
+      sendSpy.mockRestore();
+      if (prevOtpSecret === undefined) delete process.env.OTP_SECRET;
+      else process.env.OTP_SECRET = prevOtpSecret;
+    }
+  });
+
+  it("persists reconciliation hold when email accepted but markSent throws (worker still owns job)", async () => {
+    const prevOtpSecret = process.env.OTP_SECRET;
+    process.env.OTP_SECRET = "test-otp-secret-that-is-at-least-16-chars";
+    const emailService = await import("../src/services/emailService.js");
+    const sendSpy = vi.spyOn(emailService, "sendOtpEmail").mockResolvedValue({ ok: true } as any);
+    const originalUpdateOne = NotificationOutbox.updateOne.bind(NotificationOutbox);
+    let threwOnce = false;
+    const updateSpy = vi.spyOn(NotificationOutbox, "updateOne").mockImplementation((async (filter: any, update: any, ...rest: any[]) => {
+      if (!threwOnce && filter?.status === "PROCESSING" && update?.$set?.status === "SENT") {
+        threwOnce = true;
+        throw new Error("simulated markSent db failure");
+      }
+      return (originalUpdateOne as any)(filter, update, ...rest);
+    }) as any);
+
+    try {
+      const enc = (await import("../src/services/otpEmailEnvelope.js")).encryptRegistrationEmailPayload({
+        email: "f3-throw@example.com",
+        name: "F3 User",
+        phone: "9000000202",
+        password: "Secure1password",
+        otp: "123456",
+      });
+      await enqueueNotification({
+        idempotencyKey: "reg:f3-throw",
+        channel: "EMAIL",
+        recipient: "f3-throw@example.com",
+        params: [enc],
+        eventType: "REGISTRATION_OTP",
+      });
+      const job = await claimJob("worker-f3-c");
+      expect(job).not.toBeNull();
+
+      await processJob(job!);
+
+      const stored = await NotificationOutbox.findById(job!._id).lean();
+      expect(stored?.status).toBe("RECONCILIATION_REQUIRED");
+      expect(stored?.reconciliationCode).toBe("EMAIL_PROVIDER_ACCEPTED_SENT_PERSISTENCE_FAILED");
+      expect((stored?.params ?? [])).toEqual([]); // F7: clear encrypted payload on terminal reconciliation
+      expect(sendSpy).toHaveBeenCalledTimes(1);
+      expect(threwOnce).toBe(true);
+    } finally {
+      updateSpy.mockRestore();
+      sendSpy.mockRestore();
+      if (prevOtpSecret === undefined) delete process.env.OTP_SECRET;
+      else process.env.OTP_SECRET = prevOtpSecret;
+    }
+  });
+});
+
+describe("AUTH-008 F8 registration payload validation", () => {
+  it("F8: rejects decrypted registration payload with invalid phone and makes no writes", async () => {
+    const prevOtpSecret = process.env.OTP_SECRET;
+    process.env.OTP_SECRET = "test-otp-secret-that-is-at-least-16-chars";
+    const emailService = await import("../src/services/emailService.js");
+    const sendSpy = vi.spyOn(emailService, "sendOtpEmail").mockResolvedValue({ ok: true } as any);
+    try {
+      const enc = (await import("../src/services/otpEmailEnvelope.js")).encryptRegistrationEmailPayload({
+        email: "f8-bad@example.com",
+        name: "F8 User",
+        phone: "12345",
+        password: "Secure1password",
+        otp: "123456",
+      });
+      await enqueueNotification({ idempotencyKey: "reg:f8-bad", channel: "EMAIL", recipient: "f8-bad@example.com", params: [enc], eventType: "REGISTRATION_OTP" });
+      const job = await claimJob("worker-f8");
+      expect(job).not.toBeNull();
+      await processJob(job!);
+      const stored = await NotificationOutbox.findById(job!._id).lean();
+      expect(["RETRYING","DEAD_LETTER"]).toContain(stored?.status);
+      expect(sendSpy).not.toHaveBeenCalled();
+      const { PendingRegistration } = await import("../src/models/PendingRegistration.js");
+      const { OtpSession } = await import("../src/models/OtpSession.js");
+      expect(await PendingRegistration.countDocuments({ email: "f8-bad@example.com" })).toBe(0);
+      expect(await OtpSession.countDocuments({ identifier: "f8-bad@example.com" })).toBe(0);
+    } finally {
+      sendSpy.mockRestore();
+      if (prevOtpSecret === undefined) delete process.env.OTP_SECRET; else process.env.OTP_SECRET = prevOtpSecret;
+    }
+  });
+});
+
+describe("AUTH-008 F4 ambiguous delivery / worker recovery", () => {
+  const prevOtpSecret = process.env.OTP_SECRET;
+  const prevEmailBlocked = process.env.EMAIL_EXTERNAL_DELIVERY_BLOCKED;
+  const prevUatSafe = process.env.UAT_SAFE_MODE;
+  beforeEach(() => {
+    process.env.OTP_SECRET = "test-otp-secret-that-is-at-least-16-chars";
+    process.env.EMAIL_EXTERNAL_DELIVERY_BLOCKED = "false";
+    process.env.UAT_SAFE_MODE = "false";
+    vi.restoreAllMocks();
+  });
+  afterEach(() => {
+    if (prevOtpSecret === undefined) delete process.env.OTP_SECRET; else process.env.OTP_SECRET = prevOtpSecret;
+    if (prevEmailBlocked === undefined) delete process.env.EMAIL_EXTERNAL_DELIVERY_BLOCKED; else process.env.EMAIL_EXTERNAL_DELIVERY_BLOCKED = prevEmailBlocked;
+    if (prevUatSafe === undefined) delete process.env.UAT_SAFE_MODE; else process.env.UAT_SAFE_MODE = prevUatSafe;
+  });
+
+  async function setupRegistrationJob(email: string, key: string, phone = "9000000999") {
+    const { encryptRegistrationEmailPayload } = await import("../src/services/otpEmailEnvelope.js");
+    const enc = encryptRegistrationEmailPayload({ email, name: "F4 User", phone, password: "Secure1password", otp: "123456" });
+    await enqueueNotification({ idempotencyKey: key, channel: "EMAIL", recipient: email, params: [enc], eventType: "REGISTRATION_OTP" });
+    const job = await claimJob("worker-f4");
+    expect(job).not.toBeNull();
+    return { job: job!, enc };
+  }
+
+  it("crash after OTP session creation but before delivery marker: retry sends same OTP once (no duplicate pre-send)", async () => {
+    const email = "f4-crash-before-marker@example.com";
+    const { job } = await setupRegistrationJob(email, "reg:f4-crash-before-marker");
+    const { PendingRegistration } = await import("../src/models/PendingRegistration.js");
+    const { OtpSession } = await import("../src/models/OtpSession.js");
+    const { createOtpSession } = await import("../src/services/otpService.js");
+    await PendingRegistration.create({ email, name: "F4 User", phone: "9000000999", passwordHash: "hash", expiresAt: new Date(Date.now()+600000), sourceIdempotencyKey: job.idempotencyKey });
+    await createOtpSession(email, "REGISTER", "123456");
+    // simulate crash before marker: lease expires, no deliveryAttemptedAt
+    await NotificationOutbox.updateOne({ _id: job._id }, { $set: { status: "PENDING", nextRetryAt: new Date(0) }, $unset: { workerId: "", leaseExpiresAt: "", deliveryAttemptedAt: "" } });
+    vi.restoreAllMocks();
+    const emailService = await import("../src/services/emailService.js");
+    const sendSpy = vi.spyOn(emailService, "sendOtpEmail").mockResolvedValue({ ok: true } as any);
+    const reclaimed = await claimJob("worker-f4b");
+    expect(reclaimed).not.toBeNull();
+    await processJob(reclaimed!);
+    const stored = await NotificationOutbox.findById(job._id).lean();
+    expect(stored?.status).toBe("SENT");
+    expect(sendSpy).toHaveBeenCalledTimes(1);
+    expect(sendSpy).toHaveBeenCalledWith(email, "123456", "REGISTER");
+    expect(await OtpSession.countDocuments({ identifier: email, purpose: "REGISTER", consumed: false })).toBe(1);
+  });
+
+  it("crash after delivery marker but before provider invocation: reclaimed attempt reconciles (no blind resend)", async () => {
+    const email = "f4-marker-before-send@example.com";
+    const { job } = await setupRegistrationJob(email, "reg:f4-marker-before-send");
+    const { PendingRegistration } = await import("../src/models/PendingRegistration.js");
+    const { OtpSession } = await import("../src/models/OtpSession.js");
+    const { createOtpSession } = await import("../src/services/otpService.js");
+    await PendingRegistration.create({ email, name: "F4 User", phone: "9000000998", passwordHash: "hash", expiresAt: new Date(Date.now()+600000), sourceIdempotencyKey: job.idempotencyKey });
+    await createOtpSession(email, "REGISTER", "123456");
+    await NotificationOutbox.updateOne({ _id: job._id }, { $set: { status: "PENDING", nextRetryAt: new Date(0), deliveryAttemptedAt: new Date() }, $unset: { workerId: "", leaseExpiresAt: "" } });
+    vi.restoreAllMocks();
+    const emailService = await import("../src/services/emailService.js");
+    const sendSpy = vi.spyOn(emailService, "sendOtpEmail").mockResolvedValue({ ok: true } as any);
+    const reclaimed = await claimJob("worker-f4c");
+    await processJob(reclaimed!);
+    const stored = await NotificationOutbox.findById(job._id).lean();
+    expect(stored?.status).toBe("RECONCILIATION_REQUIRED");
+    expect(stored?.reconciliationCode).toBe("REGISTRATION_EMAIL_DELIVERY_OUTCOME_AMBIGUOUS");
+    expect((stored?.params ?? [])).toEqual([]);
+    expect(sendSpy).not.toHaveBeenCalled();
+  });
+
+  it("provider timeout/exception after invocation: marker retained, no SENT, reclaimed worker reconciles with no second provider call (F4)", async () => {
+    const email = "f4-timeout-ambiguous@example.com";
+    const { job } = await setupRegistrationJob(email, "reg:f4-timeout-ambiguous", "9000000971");
+    const prevKey = process.env.BREVO_API_KEY;
+    process.env.BREVO_API_KEY = "test-brevo-key";
+    process.env.EMAIL_EXTERNAL_DELIVERY_BLOCKED = "false";
+    process.env.UAT_SAFE_MODE = "false";
+    const fetchMock = vi.fn().mockRejectedValueOnce(Object.assign(new Error("The operation was aborted"), { name: "AbortError" }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      await processJob(job!);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const { OtpSession } = await import("../src/models/OtpSession.js");
+      expect(await OtpSession.countDocuments({ identifier: email, purpose: "REGISTER", consumed: false })).toBe(1);
+      const stored = await NotificationOutbox.findById(job._id).lean();
+      expect(stored?.status).toBe("RECONCILIATION_REQUIRED");
+      expect(stored?.status).not.toBe("SENT");
+      expect(stored?.reconciliationCode).toBe("REGISTRATION_EMAIL_DELIVERY_OUTCOME_AMBIGUOUS");
+      expect(stored?.reconciliationReason).toContain("automatic resend suppressed");
+      expect(stored?.deliveryAttemptedAt).toBeTruthy();
+      expect((stored?.params ?? [])).toEqual([]);
+      const reclaimed = await claimJob("worker-f4-timeout-reclaim");
+      expect(reclaimed).toBeNull();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+      if (prevKey === undefined) delete process.env.BREVO_API_KEY; else process.env.BREVO_API_KEY = prevKey;
+    }
+  });
+
+  it("definite provider non-acceptance (HTTP rejected): marker cleared, job retries, same OTP retained (F4)", async () => {
+    const email = "f4-rejected@example.com";
+    const { job } = await setupRegistrationJob(email, "reg:f4-rejected", "9000000972");
+    const prevKey = process.env.BREVO_API_KEY;
+    process.env.BREVO_API_KEY = "test-brevo-key";
+    process.env.EMAIL_EXTERNAL_DELIVERY_BLOCKED = "false";
+    process.env.UAT_SAFE_MODE = "false";
+    const fetchMock = vi.fn().mockResolvedValueOnce({ ok: false, status: 400, json: async () => ({}) } as any);
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      await processJob(job!);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      let stored = await NotificationOutbox.findById(job._id).lean();
+      expect(stored?.status).toBe("RETRYING");
+      expect(stored?.deliveryAttemptedAt).toBeFalsy();
+      expect((stored?.params ?? []).length).toBe(1);
+
+      await NotificationOutbox.updateOne({ _id: job._id }, { $set: { nextRetryAt: new Date(0) } });
+      const reclaimed = await claimJob("worker-f4-rejected-reclaim");
+      fetchMock.mockResolvedValueOnce({ ok: true, status: 202, json: async () => ({}) } as any);
+      await processJob(reclaimed!);
+      stored = await NotificationOutbox.findById(job._id).lean();
+      expect(stored?.status).toBe("SENT");
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+      if (prevKey === undefined) delete process.env.BREVO_API_KEY; else process.env.BREVO_API_KEY = prevKey;
+    }
+  });
+
+  it("connection reset/transport exception after invocation: ambiguous fail-safe (no resend, reconcile) (F4)", async () => {
+    const email = "f4-reset@example.com";
+    const { job } = await setupRegistrationJob(email, "reg:f4-reset", "9000000973");
+    const prevKey = process.env.BREVO_API_KEY;
+    process.env.BREVO_API_KEY = "test-brevo-key";
+    process.env.EMAIL_EXTERNAL_DELIVERY_BLOCKED = "false";
+    process.env.UAT_SAFE_MODE = "false";
+    const fetchMock = vi.fn().mockRejectedValueOnce(Object.assign(new Error("ECONNRESET"), { code: "ECONNRESET" }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      await processJob(job!);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const stored = await NotificationOutbox.findById(job._id).lean();
+      expect(stored?.status).toBe("RECONCILIATION_REQUIRED");
+      expect(stored?.reconciliationCode).toBe("REGISTRATION_EMAIL_DELIVERY_OUTCOME_AMBIGUOUS");
+      expect(stored?.deliveryAttemptedAt).toBeTruthy();
+      expect((stored?.params ?? [])).toEqual([]);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+      if (prevKey === undefined) delete process.env.BREVO_API_KEY; else process.env.BREVO_API_KEY = prevKey;
+    }
+  });
+
+  it("ambiguous timeout + reconciliation persist failure: no unsafe retry/SENT, lease recovery reconciles (F4)", async () => {
+    const email = "f4-ambig-hold-fail@example.com";
+    const { job } = await setupRegistrationJob(email, "reg:f4-ambig-hold-fail", "9000000974");
+    const prevKey = process.env.BREVO_API_KEY;
+    process.env.BREVO_API_KEY = "test-brevo-key";
+    process.env.EMAIL_EXTERNAL_DELIVERY_BLOCKED = "false";
+    process.env.UAT_SAFE_MODE = "false";
+    const fetchMock = vi.fn().mockRejectedValueOnce(new Error("timeout"));
+    vi.stubGlobal("fetch", fetchMock);
+    const realUpdateOne = NotificationOutbox.updateOne.bind(NotificationOutbox);
+    let threwHold = false;
+    const updateSpy = vi.spyOn(NotificationOutbox, "updateOne").mockImplementation((async (filter: any, update: any, options?: any) => {
+      if (update?.$set?.status === "RECONCILIATION_REQUIRED" && update?.$set?.reconciliationCode === "REGISTRATION_EMAIL_DELIVERY_OUTCOME_AMBIGUOUS") {
+        threwHold = true;
+        throw new Error("hold persist failed");
+      }
+      return realUpdateOne(filter, update, options);
+    }) as any);
+    try {
+      await processJob(job!);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(threwHold).toBe(true);
+      let stored = await NotificationOutbox.findById(job._id).lean();
+      expect(stored?.status).toBe("PROCESSING");
+      expect(stored?.deliveryAttemptedAt).toBeTruthy();
+
+      updateSpy.mockRestore();
+      await NotificationOutbox.updateOne({ _id: job._id }, { $set: { leaseExpiresAt: new Date(Date.now() - 1000) } });
+      const recovered = await recoverExpiredLeases();
+      expect(recovered).toBe(1);
+      const reclaimed = await claimJob("worker-f4-ambig-hold-reclaim");
+      expect(reclaimed).not.toBeNull();
+      await processJob(reclaimed!);
+      stored = await NotificationOutbox.findById(job._id).lean();
+      expect(stored?.status).toBe("RECONCILIATION_REQUIRED");
+      expect(stored?.reconciliationCode).toBe("REGISTRATION_EMAIL_DELIVERY_OUTCOME_AMBIGUOUS");
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      updateSpy.mockRestore();
+      vi.unstubAllGlobals();
+      if (prevKey === undefined) delete process.env.BREVO_API_KEY; else process.env.BREVO_API_KEY = prevKey;
+    }
+  });
+
+  it("reconciliation-hold persistence failure leaves job for lease recovery; next attempt reconciles (no resend)", async () => {
+    const email = "f4-hold-fail@example.com";
+    const { job } = await setupRegistrationJob(email, "reg:f4-hold-fail");
+    const { PendingRegistration } = await import("../src/models/PendingRegistration.js");
+    const { OtpSession } = await import("../src/models/OtpSession.js");
+    const { createOtpSession } = await import("../src/services/otpService.js");
+    await PendingRegistration.create({ email, name: "F4 User", phone: "9000000997", passwordHash: "hash", expiresAt: new Date(Date.now()+600000), sourceIdempotencyKey: job.idempotencyKey });
+    await createOtpSession(email, "REGISTER", "123456");
+    await NotificationOutbox.updateOne({ _id: job._id }, { $set: { deliveryAttemptedAt: new Date() } });
+    vi.restoreAllMocks();
+    const emailService = await import("../src/services/emailService.js");
+    const sendSpy = vi.spyOn(emailService, "sendOtpEmail").mockResolvedValue({ ok: true } as any);
+    // force reconciliation hold to fail (DB update throws) by spying on updateOne
+    const realUpdateOne = NotificationOutbox.updateOne.bind(NotificationOutbox);
+    let threwHold = false;
+    const updateSpy = vi.spyOn(NotificationOutbox, "updateOne").mockImplementation((async (filter: any, update: any, options?: any) => {
+      if (update?.$set?.status === "RECONCILIATION_REQUIRED" && update?.$set?.reconciliationCode === "REGISTRATION_EMAIL_DELIVERY_OUTCOME_AMBIGUOUS") {
+        threwHold = true;
+        throw new Error("hold persist failed");
+      }
+      return realUpdateOne(filter, update, options);
+    }) as any);
+    await processJob(job!);
+    updateSpy.mockRestore();
+    expect(threwHold).toBe(true);
+    expect(sendSpy).not.toHaveBeenCalled();
+    let stored = await NotificationOutbox.findById(job._id).lean();
+    expect(stored?.status).toBe("PROCESSING"); // returned safely, no markFailed/retry overwrite
+    // simulate lease expiry + recovery + reclaim
+    await NotificationOutbox.updateOne({ _id: job._id }, { $set: { leaseExpiresAt: new Date(Date.now() - 1000) } });
+    const recovered = await recoverExpiredLeases();
+    expect(recovered).toBe(1);
+    const reclaimed = await claimJob("worker-f4f");
+    expect(reclaimed).not.toBeNull();
+    await processJob(reclaimed!);
+    stored = await NotificationOutbox.findById(job._id).lean();
+    expect(stored?.status).toBe("RECONCILIATION_REQUIRED");
+    expect(stored?.reconciliationCode).toBe("REGISTRATION_EMAIL_DELIVERY_OUTCOME_AMBIGUOUS");
+  });
+
+  it("stale worker cannot clear marker/state owned by newer worker (ownership guard)", async () => {
+    const email = "f4-stale@example.com";
+    const { job } = await setupRegistrationJob(email, "reg:f4-stale");
+    // simulate newer worker ownership
+    await NotificationOutbox.updateOne({ _id: job._id }, { $set: { workerId: "worker-newer", deliveryAttemptedAt: new Date() } });
+    const staleResult = await markFailed(job._id, "worker-f4", "err");
+    expect(staleResult).toBe("stale");
+    const staleSent = await markSent(job._id, "worker-f4", undefined, true);
+    expect(staleSent).toBe(false);
+    const stored = await NotificationOutbox.findById(job._id).lean();
+    expect(stored?.status).toBe("PROCESSING");
+    expect(stored?.workerId).toBe("worker-newer");
+    expect(stored?.deliveryAttemptedAt).toBeTruthy();
+    expect((stored?.params ?? []).length).toBe(1);
+  });
+});
+
+describe("SEC-040 PASSWORD_RESET_OTP ambiguous delivery hardening", () => {
+  beforeEach(() => {
+    process.env.BREVO_API_KEY = "test-brevo-key";
+    process.env.BREVO_SENDER_EMAIL = "sender@example.com";
+    process.env.OTP_SECRET = "test-otp-secret-that-is-at-least-16-chars";
+  });
+  afterEach(() => {
+    delete process.env.BREVO_API_KEY;
+    delete process.env.BREVO_SENDER_EMAIL;
+    delete process.env.OTP_SECRET;
+    vi.restoreAllMocks();
+  });
+
+  async function setupPasswordResetJob(email: string, key = "pwd-reset:1", otp = "654321") {
+    const { User } = await import("../src/models/User.js");
+    await User.create({ name: "Reset User", email, passwordHash: "hash" });
+    const { encryptOtpEmailPayload } = await import("../src/services/otpEmailEnvelope.js");
+    const enc = encryptOtpEmailPayload(email, otp);
+    await enqueueNotification({ idempotencyKey: key, channel: "EMAIL", recipient: email, params: [enc], eventType: "PASSWORD_RESET_OTP" });
+    const job = await claimJob("worker-pr");
+    expect(job).not.toBeNull();
+    return { job: job!, enc, otp };
+  }
+
+  it("ambiguous timeout after provider invocation: reconciliation, no retry (SEC-040)", async () => {
+    const email = "pr-timeout@example.com";
+    const { job } = await setupPasswordResetJob(email, "pwd-reset-timeout");
+    const fetchMock = vi.fn().mockRejectedValueOnce(Object.assign(new Error("The operation was aborted"), { name: "AbortError" }));
+    vi.stubGlobal("fetch", fetchMock);
+    await processJob(job);
+    const stored = await NotificationOutbox.findById(job._id).lean();
+    expect(stored?.status).toBe("RECONCILIATION_REQUIRED");
+    expect(stored?.reconciliationCode).toBe("PASSWORD_RESET_EMAIL_DELIVERY_OUTCOME_AMBIGUOUS");
+    expect(stored?.deliveryAttemptedAt).toBeTruthy();
+    expect((stored?.params ?? []).length).toBe(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const sessions = await (await import("../src/models/OtpSession.js")).OtpSession.find({ identifier: email, purpose: "PASSWORD_RESET" }).lean();
+    expect(sessions).toHaveLength(1);
+  });
+
+  it("connection reset/transport ambiguity: reconciliation, no retry (SEC-040)", async () => {
+    const email = "pr-reset@example.com";
+    const { job } = await setupPasswordResetJob(email, "pwd-reset-conn");
+    const fetchMock = vi.fn().mockRejectedValueOnce(Object.assign(new Error("ECONNRESET"), { code: "ECONNRESET" }));
+    vi.stubGlobal("fetch", fetchMock);
+    await processJob(job);
+    const stored = await NotificationOutbox.findById(job._id).lean();
+    expect(stored?.status).toBe("RECONCILIATION_REQUIRED");
+    expect(stored?.reconciliationCode).toBe("PASSWORD_RESET_EMAIL_DELIVERY_OUTCOME_AMBIGUOUS");
+    expect(stored?.deliveryAttemptedAt).toBeTruthy();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("definite provider rejection: safe retry using the same OTP (SEC-040)", async () => {
+    const email = "pr-reject@example.com";
+    const { job, otp } = await setupPasswordResetJob(email, "pwd-reset-reject", "111222");
+    const emailService = await import("../src/services/emailService.js");
+    const sendSpy = vi.spyOn(emailService, "sendOtpEmail")
+      .mockResolvedValueOnce({ ok: false, reason: "provider_rejected" } as any)
+      .mockResolvedValueOnce({ ok: true } as any);
+    await processJob(job);
+    let stored = await NotificationOutbox.findById(job._id).lean();
+    expect(stored?.status).toBe("RETRYING");
+    expect(stored?.deliveryAttemptedAt).toBeFalsy();
+    expect((stored?.params ?? []).length).toBe(1); // payload retained for retry
+    await NotificationOutbox.updateOne({ _id: job._id }, { $set: { status: "PENDING", nextRetryAt: new Date(0) }, $unset: { workerId: "", leaseExpiresAt: "" } });
+    const reclaimed = await claimJob("worker-pr2");
+    await processJob(reclaimed!);
+    stored = await NotificationOutbox.findById(job._id).lean();
+    expect(stored?.status).toBe("SENT");
+    expect(sendSpy).toHaveBeenCalledTimes(2);
+    expect(sendSpy.mock.calls[0]![1]).toBe(otp);
+    expect(sendSpy.mock.calls[1]![1]).toBe(otp);
+  });
+
+  it("provider accepted but markSent persistence fails: reconciliation, no resend (SEC-040)", async () => {
+    const email = "pr-marksent-fail@example.com";
+    const { job } = await setupPasswordResetJob(email, "pwd-reset-marksent");
+    const emailService = await import("../src/services/emailService.js");
+    vi.spyOn(emailService, "sendOtpEmail").mockResolvedValue({ ok: true } as any);
+    const realUpdateOne = NotificationOutbox.updateOne.bind(NotificationOutbox);
+    const updateSpy = vi.spyOn(NotificationOutbox, "updateOne").mockImplementation((async (filter: any, update: any, options?: any) => {
+      if (filter?._id && update?.$set?.status === "SENT") return { modifiedCount: 0 } as any;
+      return realUpdateOne(filter, update, options);
+    }) as any);
+    await processJob(job);
+    const stored = await NotificationOutbox.findById(job._id).lean();
+    expect(stored?.status).toBe("RECONCILIATION_REQUIRED");
+    expect(stored?.reconciliationCode).toBe("EMAIL_PROVIDER_ACCEPTED_SENT_PERSISTENCE_FAILED");
+    expect((stored?.params ?? []).length).toBe(0);
+    updateSpy.mockRestore();
+  });
+
+  it("worker crash/reclaim after marker creation: no blind resend (SEC-040)", async () => {
+    const email = "pr-marker-crash@example.com";
+    const { job } = await setupPasswordResetJob(email, "pwd-reset-marker-crash");
+    const emailService = await import("../src/services/emailService.js");
+    // simulate: session exists, marker set, then crash before provider response
+    const { createOtpSession } = await import("../src/services/otpService.js");
+    await createOtpSession(email, "PASSWORD_RESET", "654321");
+    await NotificationOutbox.updateOne({ _id: job._id }, { $set: { deliveryAttemptedAt: new Date(), status: "PENDING", nextRetryAt: new Date(0) }, $unset: { workerId: "", leaseExpiresAt: "" } });
+    const sendSpy = vi.spyOn(emailService, "sendOtpEmail").mockResolvedValue({ ok: true } as any);
+    const reclaimed = await claimJob("worker-pr-reclaim");
+    await processJob(reclaimed!);
+    const stored = await NotificationOutbox.findById(job._id).lean();
+    expect(stored?.status).toBe("RECONCILIATION_REQUIRED");
+    expect(stored?.reconciliationCode).toBe("PASSWORD_RESET_EMAIL_DELIVERY_OUTCOME_AMBIGUOUS");
+    expect(sendSpy).not.toHaveBeenCalled();
+  });
+
+  it("reconciliation persistence failure: safe recovery, no blind resend (SEC-040)", async () => {
+    const email = "pr-reconcile-fail@example.com";
+    const { job } = await setupPasswordResetJob(email, "pwd-reset-reconcile-fail");
+    const fetchMock = vi.fn().mockRejectedValueOnce(Object.assign(new Error("The operation was aborted"), { name: "AbortError" }));
+    vi.stubGlobal("fetch", fetchMock);
+    const realUpdateOne = NotificationOutbox.updateOne.bind(NotificationOutbox);
+    let blocked = false;
+    const updateSpy = vi.spyOn(NotificationOutbox, "updateOne").mockImplementation((async (filter: any, update: any, options?: any) => {
+      if (!blocked && filter?._id && update?.$set?.status === "RECONCILIATION_REQUIRED") {
+        blocked = true;
+        throw new Error("transient db error");
+      }
+      return realUpdateOne(filter, update, options);
+    }) as any);
+    await processJob(job);
+    let stored = await NotificationOutbox.findById(job._id).lean();
+    expect(stored?.status).toBe("PROCESSING");
+    expect(stored?.deliveryAttemptedAt).toBeTruthy();
+    // lease recovery / reclaim should reconcile (not resend)
+    await NotificationOutbox.updateOne({ _id: job._id }, { $set: { leaseExpiresAt: new Date(Date.now() - 1000) } });
+    await recoverExpiredLeases();
+    const reclaimed = await claimJob("worker-pr-reclaim2");
+    await processJob(reclaimed!);
+    stored = await NotificationOutbox.findById(job._id).lean();
+    expect(stored?.status).toBe("RECONCILIATION_REQUIRED");
+    expect(stored?.reconciliationCode).toBe("PASSWORD_RESET_EMAIL_DELIVERY_OUTCOME_AMBIGUOUS");
+    expect(fetchMock).toHaveBeenCalledTimes(1); // no second send
+    updateSpy.mockRestore();
+  });
+
+  it("stale worker cannot overwrite newer state (ownership guard) (SEC-040)", async () => {
+    const email = "pr-stale@example.com";
+    const { job } = await setupPasswordResetJob(email, "pwd-reset-stale");
+    await NotificationOutbox.updateOne({ _id: job._id }, { $set: { workerId: "worker-newer", deliveryAttemptedAt: new Date() } });
+    const staleResult = await markFailed(job._id, "worker-pr", "err");
+    expect(staleResult).toBe("stale");
+    const staleSent = await markSent(job._id, "worker-pr", undefined, true);
+    expect(staleSent).toBe(false);
+    const stored = await NotificationOutbox.findById(job._id).lean();
+    expect(stored?.status).toBe("PROCESSING");
+    expect(stored?.workerId).toBe("worker-newer");
+    expect(stored?.deliveryAttemptedAt).toBeTruthy();
+  });
+
+  it("retry does not invalidate unrelated-purpose OTP sessions (SEC-040)", async () => {
+    const email = "pr-cross-purpose@example.com";
+    const { job } = await setupPasswordResetJob(email, "pwd-reset-cross", "333444");
+    const { createOtpSession } = await import("../src/services/otpService.js");
+    const { OtpSession } = await import("../src/models/OtpSession.js");
+    // unrelated active session for same identifier but different purpose
+    await createOtpSession(email, "AUTH", "999999");
+    const before = await OtpSession.findOne({ identifier: email, purpose: "AUTH", consumed: false }).lean();
+    expect(before).toBeTruthy();
+    const emailService = await import("../src/services/emailService.js");
+    vi.spyOn(emailService, "sendOtpEmail")
+      .mockResolvedValueOnce({ ok: false, reason: "provider_rejected" } as any)
+      .mockResolvedValueOnce({ ok: true } as any);
+    await processJob(job);
+    // after first attempt (retry), AUTH session must still be active
+    const mid = await OtpSession.findOne({ identifier: email, purpose: "AUTH", consumed: false }).lean();
+    expect(mid).toBeTruthy();
+    await NotificationOutbox.updateOne({ _id: job._id }, { $set: { status: "PENDING", nextRetryAt: new Date(0) }, $unset: { workerId: "", leaseExpiresAt: "" } });
+    const reclaimed = await claimJob("worker-pr2");
+    await processJob(reclaimed!);
+    const after = await OtpSession.findOne({ identifier: email, purpose: "AUTH", consumed: false }).lean();
+    expect(after).toBeTruthy();
+  });
+
+  it("existing OTP expiry, consumption and attempt limits remain intact (SEC-040)", async () => {
+    const { createOtpSession, verifyOtp } = await import("../src/services/otpService.js");
+    const { OtpSession } = await import("../src/models/OtpSession.js");
+    const email = "pr-limits@example.com";
+    await createOtpSession(email, "PASSWORD_RESET", "123456");
+    // wrong attempts consume at limit
+    expect(await verifyOtp(email, "000000", "PASSWORD_RESET")).toBe(false);
+    expect(await verifyOtp(email, "000001", "PASSWORD_RESET")).toBe(false);
+    expect(await verifyOtp(email, "000002", "PASSWORD_RESET")).toBe(false);
+    // now consumed due to max attempts
+    const session = await OtpSession.findOne({ identifier: email, purpose: "PASSWORD_RESET" }).sort({ createdAt: -1 }).lean();
+    expect(session?.consumed).toBe(true);
+    expect(session?.attempts).toBe(3);
+    // correct OTP after consumption fails
+    await createOtpSession(email, "PASSWORD_RESET", "222333");
+    expect(await verifyOtp(email, "222333", "PASSWORD_RESET")).toBe(true);
+    // single-use: second verify fails
+    expect(await verifyOtp(email, "222333", "PASSWORD_RESET")).toBe(false);
+  });
+
+  it("suppressed and not_configured are definite non-acceptance: marker cleared, safe retry path (SEC-040)", async () => {
+    const email = "pr-not-configured@example.com";
+    const { job, otp } = await setupPasswordResetJob(email, "pwd-reset-notcfg", "777888");
+    const emailService = await import("../src/services/emailService.js");
+    const sendSpy = vi.spyOn(emailService, "sendOtpEmail")
+      .mockResolvedValueOnce({ ok: false, reason: "not_configured" } as any)
+      .mockResolvedValueOnce({ ok: false, reason: "suppressed" } as any)
+      .mockResolvedValueOnce({ ok: true } as any);
+    await processJob(job);
+    let stored = await NotificationOutbox.findById(job._id).lean();
+    expect(stored?.status).toBe("RETRYING");
+    expect(stored?.deliveryAttemptedAt).toBeFalsy();
+    await NotificationOutbox.updateOne({ _id: job._id }, { $set: { status: "PENDING", nextRetryAt: new Date(0) }, $unset: { workerId: "", leaseExpiresAt: "" } });
+    const reclaimed1 = await claimJob("worker-pr-nc2");
+    await processJob(reclaimed1!);
+    stored = await NotificationOutbox.findById(job._id).lean();
+    expect(stored?.status).toBe("RETRYING");
+    expect(stored?.deliveryAttemptedAt).toBeFalsy();
+    await NotificationOutbox.updateOne({ _id: job._id }, { $set: { status: "PENDING", nextRetryAt: new Date(0) }, $unset: { workerId: "", leaseExpiresAt: "" } });
+    const reclaimed2 = await claimJob("worker-pr-nc3");
+    await processJob(reclaimed2!);
+    stored = await NotificationOutbox.findById(job._id).lean();
+    expect(stored?.status).toBe("SENT");
+    expect(sendSpy).toHaveBeenCalledTimes(3);
+    expect(sendSpy.mock.calls.every((c) => c[1] === otp)).toBe(true);
   });
 });

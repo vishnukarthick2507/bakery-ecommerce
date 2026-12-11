@@ -56,7 +56,10 @@ function mapCategory(category: string): Product['category'] {
   return categoryMap[normalized] ?? normalized
 }
 
-function mapAvailability(availability: string | undefined, stock?: number): AvailabilityStatus {
+function mapAvailability(
+  availability: string | undefined,
+  stock?: number | null,
+): AvailabilityStatus {
   if (availability === 'OUT_OF_STOCK' || availability === 'DISABLED') {
     return 'SOLD_OUT'
   }
@@ -83,7 +86,7 @@ export function isBackendProduct(value: unknown): value is BackendProduct {
 export function mapBackendProduct(raw: BackendProduct): Product {
   const id = String(raw._id)
   const image = raw.images?.find((src) => src.trim().length > 0)?.trim() || PLACEHOLDER_IMAGE
-  const stock = typeof raw.stock === 'number' ? raw.stock : 0
+  const stock = typeof raw.stock === 'number' ? raw.stock : null
 
   const variant: ProductVariant = {
     id: `${id}-default`,
@@ -114,7 +117,7 @@ export function mapBackendProduct(raw: BackendProduct): Product {
     reviewCount: 0,
     ...(typeof raw.isVeg === 'boolean' ? { isVeg: raw.isVeg } : {}),
     availability: mapAvailability(raw.availability, stock),
-    readyInMinutes: raw.preparationTime,
+    ...(typeof raw.preparationTime === 'number' ? { readyInMinutes: raw.preparationTime } : {}),
     tags: [],
     ingredients: [],
     allergens: [],

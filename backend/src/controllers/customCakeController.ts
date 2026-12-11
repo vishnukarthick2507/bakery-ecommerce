@@ -12,6 +12,11 @@ import { validateSlot } from "../services/slotValidation.js";
 import type { AuthRequest } from "../middleware/auth.js";
 import { grantConsent } from "../services/whatsappConsentService.js";
 import { notifyCustomerCustomCake } from "../services/customCakeNotifications.js";
+import {
+  CLOUDINARY_CUSTOM_CAKE_FOLDER,
+  getConfiguredCloudName,
+  isAllowedCloudinaryAssetUrl,
+} from "../services/cloudinary.js";
 
 const customCakeRequestSchema = z.object({
   name: z.string().trim().min(2).max(100),
@@ -49,9 +54,25 @@ const customCakeRequestSchema = z.object({
     .transform((value) => value ?? ""),
 
   referenceImageUrl: z
-    .union([z.url().max(500), z.literal("")])
+    .string()
+    .trim()
+    .max(500)
     .optional()
-    .transform((value) => value ?? ""),
+    .transform((value) => value ?? "")
+    .refine(
+      (value) =>
+        value === "" ||
+        (z.string().url().safeParse(value).success &&
+          isAllowedCloudinaryAssetUrl(value, {
+            cloudName: getConfiguredCloudName(),
+            folder: CLOUDINARY_CUSTOM_CAKE_FOLDER,
+            resourceType: "image",
+          })),
+      {
+        message:
+          "Reference image URL must be a valid Cloudinary custom-cake asset URL",
+      },
+    ),
 
   // Explicit WhatsApp notification opt-in. When true, the customer consents
   // to receive automated WhatsApp updates on the request phone number.
@@ -742,7 +763,16 @@ export const proposeProposal = async (
 
     // Validate delivery date is valid and not in the past
     const deliveryDate = new Date(proposedDeliveryDate);
-    if (isNaN(deliveryDate.getTime())) {
+    const [year, month, day] = proposedDeliveryDate.split("-").map(Number);
+    const parsedCalendarDate = new Date(0);
+    parsedCalendarDate.setUTCHours(0, 0, 0, 0);
+    parsedCalendarDate.setUTCFullYear(year!, month! - 1, day!);
+    if (
+      isNaN(deliveryDate.getTime()) ||
+      parsedCalendarDate.getUTCFullYear() !== year ||
+      parsedCalendarDate.getUTCMonth() !== month! - 1 ||
+      parsedCalendarDate.getUTCDate() !== day
+    ) {
       res.status(400).json({
         message: "Invalid delivery date",
       });

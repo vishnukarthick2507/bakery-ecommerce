@@ -14,6 +14,7 @@ import {
   requestAlternativeSlot,
   archiveOrder,
   restoreOrder,
+  cancelCustomerOrder,
 } from "../controllers/orderController.js";
 import {
   authenticateAdmin,
@@ -62,6 +63,13 @@ router.patch(
   "/:orderNumber/restore",
   authenticateAdmin,
   restoreOrder,
+);
+
+// Customer-owned order cancellation
+router.post(
+  "/:orderNumber/cancel",
+  authenticateCustomer,
+  cancelCustomerOrder,
 );
 
 // Customer proposal actions

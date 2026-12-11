@@ -8,13 +8,13 @@ import { jwtVerify } from 'jose'
  * The admin login endpoint sets an httpOnly `admin-token` cookie on the
  * response. The browser stores this cookie (the login page sends
  * credentials: 'include' so Set-Cookie is honoured), and it is sent on
- * subsequent same-origin requests. This middleware reads that cookie and
+ * subsequent same-origin requests. This proxy reads that cookie and
  * validates it before allowing access to /admin or any nested admin route.
  *
  * /admin/login remains publicly accessible.
  * All other /admin routes require a valid, server-verified admin session.
  */
-export async function middleware(request: NextRequest) {
+export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl
 
   // Admin login is public.
@@ -56,18 +56,9 @@ export async function middleware(request: NextRequest) {
 
         return null
       } catch {
-        // If Next.js is prefetching in the background and backend had a network hiccup,
-        // do not redirect the user during prefetch.
-        const isPrefetch =
-          request.headers.get('Purpose') === 'prefetch' ||
-          request.headers.get('Sec-Purpose') === 'prefetch' ||
-          request.headers.get('Next-Router-Prefetch') === '1'
-
-        if (!isPrefetch) {
-          return NextResponse.redirect(new URL('/admin/login', request.url))
-        }
-
-        return null
+        // Fail closed when authoritative session verification is unavailable.
+        // Admin prefetch requests must not bypass backend verification.
+        return NextResponse.redirect(new URL('/admin/login', request.url))
       }
     }
 

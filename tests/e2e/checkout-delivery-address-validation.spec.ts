@@ -1,4 +1,5 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test } from './fixtures'
+import type { Page } from '@playwright/test'
 
 const CART_KEY = 'sv-sweets-cart-v1'
 const PRODUCT_ID = '6afccbda175fa4fb28f69450'
@@ -88,7 +89,6 @@ test.describe('Checkout fulfilment delivery address validation (4B+9)', () => {
   test('Scenario 1: Delivery with all address fields empty is blocked with field errors', async ({ page }) => {
     await goToFulfilment(page)
     await selectDelivery(page)
-
     await clickFulfilmentContinue(page)
 
     await expect(page.getByRole('heading', { name: 'Delivery or pickup' })).toBeVisible()
@@ -101,7 +101,6 @@ test.describe('Checkout fulfilment delivery address validation (4B+9)', () => {
   test('Scenario 2: Delivery with partial address is blocked with errors for missing fields', async ({ page }) => {
     await goToFulfilment(page)
     await selectDelivery(page)
-
     await page.getByPlaceholder('Enter your complete delivery address').fill('123 Partial Street')
     await clickFulfilmentContinue(page)
 
@@ -115,7 +114,6 @@ test.describe('Checkout fulfilment delivery address validation (4B+9)', () => {
   test('Scenario 3: Delivery with valid address allows progression to schedule', async ({ page }) => {
     await goToFulfilment(page)
     await selectDelivery(page)
-
     await page.getByPlaceholder('Enter your complete delivery address').fill('123 Test Street')
     await page.getByPlaceholder('City').fill('Chennai')
     await page.getByPlaceholder('Pincode').fill('600044')
@@ -127,7 +125,6 @@ test.describe('Checkout fulfilment delivery address validation (4B+9)', () => {
   test('Scenario 3b: Delivery with invalid pincodes is blocked with format error', async ({ page }) => {
     await goToFulfilment(page)
     await selectDelivery(page)
-
     await page.getByPlaceholder('Enter your complete delivery address').fill('123 Test Street')
     await page.getByPlaceholder('City').fill('Chennai')
 
@@ -148,10 +145,8 @@ test.describe('Checkout fulfilment delivery address validation (4B+9)', () => {
   test('Scenario 4: Pickup with empty delivery fields allows progression', async ({ page }) => {
     await goToFulfilment(page)
     await selectPickup(page)
-
     await expect(page.getByPlaceholder('Enter your complete delivery address')).toHaveCount(0)
     await clickFulfilmentContinue(page)
-
     await expect(page.getByRole('heading', { name: 'Schedule your order' })).toBeVisible()
   })
 
@@ -159,7 +154,6 @@ test.describe('Checkout fulfilment delivery address validation (4B+9)', () => {
     await goToFulfilment(page)
     await selectPickup(page)
     await selectDelivery(page)
-
     await clickFulfilmentContinue(page)
 
     await expect(page.getByRole('heading', { name: 'Delivery or pickup' })).toBeVisible()
@@ -172,22 +166,18 @@ test.describe('Checkout fulfilment delivery address validation (4B+9)', () => {
   test('Scenario 6: Delivery to Pickup allows progression without delivery-address requirements', async ({ page }) => {
     await goToFulfilment(page)
     await selectDelivery(page)
-
     await page.getByPlaceholder('Enter your complete delivery address').fill('123 Test Street')
     await page.getByPlaceholder('City').fill('Chennai')
     await page.getByPlaceholder('Pincode').fill('600044')
-
     await selectPickup(page)
     await expect(page.getByPlaceholder('Enter your complete delivery address')).toHaveCount(0)
     await clickFulfilmentContinue(page)
-
     await expect(page.getByRole('heading', { name: 'Schedule your order' })).toBeVisible()
   })
 
   test('Correcting fields clears relevant errors and switching to pickup clears delivery errors', async ({ page }) => {
     await goToFulfilment(page)
     await selectDelivery(page)
-
     await clickFulfilmentContinue(page)
     await expect(page.getByText('Please enter your delivery address.')).toBeVisible()
     await expect(page.getByText('Please enter your city.')).toBeVisible()
@@ -203,15 +193,13 @@ test.describe('Checkout fulfilment delivery address validation (4B+9)', () => {
     await expect(page.getByText('Please enter your delivery address.')).toHaveCount(0)
     await expect(page.getByText('Please enter your city.')).toHaveCount(0)
     await expect(page.getByText('Please enter your pincode.')).toHaveCount(0)
-
     await clickFulfilmentContinue(page)
     await expect(page.getByRole('heading', { name: 'Schedule your order' })).toHaveCount(0)
   })
 
   test('Existing step navigation remains intact (back to details, schedule back to fulfilment)', async ({ page }) => {
     await goToFulfilment(page)
-
-    await fulfilmentCard(page).getByRole('button', { name: /← Back/ }).click()
+    await fulfilmentCard(page).getByRole('button', { name: /â† Back/ }).click()
     await expect(page.getByRole('heading', { name: 'Customer details' })).toBeVisible()
 
     await page.getByRole('button', { name: /Continue/ }).click()
@@ -224,7 +212,52 @@ test.describe('Checkout fulfilment delivery address validation (4B+9)', () => {
     await clickFulfilmentContinue(page)
     await expect(page.getByRole('heading', { name: 'Schedule your order' })).toBeVisible()
 
-    await page.getByRole('button', { name: /← Back/ }).click()
+    await page.getByRole('button', { name: /â† Back/ }).click()
     await expect(page.getByRole('heading', { name: 'Delivery or pickup' })).toBeVisible()
   })
 })
+
+  test('Invalid phone number blocks progression from details step', async ({ page }) => {
+    await mockApis(page)
+    await seedCart(page)
+    await page.goto('/checkout', { waitUntil: 'domcontentloaded' })
+
+    await page.getByPlaceholder('Enter your name').fill('Test Customer')
+    await page.getByPlaceholder('Enter your email address').fill('test@example.com')
+    await page.getByPlaceholder('Enter your phone number').fill('12345')
+    await page.getByRole('button', { name: /Continue/ }).click()
+
+    await expect(page.getByRole('heading', { name: 'Customer details' })).toBeVisible()
+    await expect(page.getByText('Enter a valid 10-digit Indian mobile number.')).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Delivery or pickup' })).toHaveCount(0)
+
+    await page.getByPlaceholder('Enter your phone number').fill('9876543210')
+    await page.getByRole('button', { name: /Continue/ }).click()
+    await expect(page.getByRole('heading', { name: 'Delivery or pickup' })).toBeVisible()
+  })
+
+  test('Invalid/missing delivery address does not trigger order creation POST', async ({ page }) => {
+    let orderPosts = 0
+    await mockApis(page)
+    await page.route('**/api/orders', async (route) => {
+      if (route.request().method() === 'POST') {
+        orderPosts += 1
+        await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ message: 'should not be called' }) })
+        return
+      }
+      await route.continue()
+    })
+    await seedCart(page)
+    await page.goto('/checkout', { waitUntil: 'domcontentloaded' })
+
+    await page.getByPlaceholder('Enter your name').fill('Test Customer')
+    await page.getByPlaceholder('Enter your email address').fill('test@example.com')
+    await page.getByPlaceholder('Enter your phone number').fill('9876543210')
+    await page.getByRole('button', { name: /Continue/ }).click()
+    await expect(page.getByRole('heading', { name: 'Delivery or pickup' })).toBeVisible()
+
+    await selectDelivery(page)
+    await clickFulfilmentContinue(page)
+    await expect(page.getByText('Please enter your delivery address.')).toBeVisible()
+    expect(orderPosts).toBe(0)
+  })

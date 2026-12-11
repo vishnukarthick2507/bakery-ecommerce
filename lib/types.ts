@@ -28,7 +28,8 @@ export interface Product {
   category: CategorySlug | (string & {})
   description: string
   image: string
-  stock: number
+  /** Known stock count from admin/inventory APIs. `null` means stock is intentionally not exposed publicly. */
+  stock: number | null
   variants: ProductVariant[]
   rating: number
   reviewCount: number

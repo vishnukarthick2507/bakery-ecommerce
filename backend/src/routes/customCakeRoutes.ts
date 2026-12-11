@@ -10,7 +10,11 @@ import {
   respondProposal,
   convertCustomCakeRequestToOrder,
 } from "../controllers/customCakeController.js";
-import { authenticateAdmin, authenticateCustomer, optionalCustomerAuth } from "../middleware/auth.js";
+import {
+  authenticateAdmin,
+  authenticateCustomer,
+  optionalAdminOrCustomerAuth,
+} from "../middleware/auth.js";
 import { createCustomCakeRequestLimiter } from "../middleware/rateLimit.js";
 
 const router: Router = Router();
@@ -25,7 +29,7 @@ router.get("/", authenticateAdmin, getAllCustomCakeRequests);
 router.get("/my", authenticateCustomer, getMyCustomCakeRequests);
 
 // Get single custom cake request (admin or owning customer)
-router.get("/:id", optionalCustomerAuth, getCustomCakeRequestById);
+router.get("/:id", optionalAdminOrCustomerAuth, getCustomCakeRequestById);
 
 // Update custom cake request status (admin only)
 router.patch("/:id/status", authenticateAdmin, updateCustomCakeRequestStatus);

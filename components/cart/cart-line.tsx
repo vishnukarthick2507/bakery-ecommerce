@@ -35,7 +35,7 @@ export function CartLine({ line, onNavigate }: { line: PricedLine; onNavigate?: 
         {product.availability !== 'AVAILABLE_NOW' && (
           <AvailabilityBadge product={product} className="h-auto whitespace-normal" />
         )}
-        {item.quantity > product.stock && (
+        {typeof product.stock === 'number' && item.quantity > product.stock && (
           <p className="text-xs text-destructive" role="status">
             Only {product.stock} available. Reduce the quantity to continue.
           </p>
@@ -57,7 +57,11 @@ export function CartLine({ line, onNavigate }: { line: PricedLine; onNavigate?: 
             <Button
               variant="outline"
               size="icon"
-              disabled={item.quantity >= Math.min(CART_MAX_QTY, product.stock)}
+              disabled={
+                typeof product.stock === 'number'
+                  ? item.quantity >= Math.min(CART_MAX_QTY, product.stock)
+                  : item.quantity >= CART_MAX_QTY
+              }
               onClick={() => updateQuantity(item.productId, item.variantId, item.quantity + 1)}
               aria-label="Increase quantity"
             >

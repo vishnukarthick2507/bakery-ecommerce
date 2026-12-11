@@ -5,96 +5,108 @@ import Link from 'next/link'
 import { withAdminAuth } from '@/components/admin/admin-auth'
 import AdminLayout from '@/components/admin/admin-layout'
 
-type CustomerOrder = {
-  customerName: string
-  phone: string
-  paymentStatus: string
+type Customer = {
+  id: string
+  name: string
+  email?: string
+  phone?: string
+  active: boolean
   createdAt: string
-  address?: {
-    addressLine: string
-    city: string
-    pincode: string
-  }
-  totalAmount: number
+  updatedAt: string
 }
 
-type Customer = {
-  name: string
-  phone: string
-  orderCount: number
-  paidTotal: number
-  latestOrder: string
-  address?: CustomerOrder['address']
+type Pagination = {
+  page: number
+  limit: number
+  total: number
+  totalPages: number
 }
 
 function AdminCustomersPage() {
-  const [orders, setOrders] = useState<CustomerOrder[]>([])
+  const [customers, setCustomers] = useState<Customer[]>([])
   const [loading, setLoading] = useState(true)
+  const [updatingId, setUpdatingId] = useState<string | null>(null)
   const [error, setError] = useState('')
   const [search, setSearch] = useState('')
+  const [page, setPage] = useState(1)
+  const [pagination, setPagination] = useState<Pagination>({
+    page: 1,
+    limit: 20,
+    total: 0,
+    totalPages: 1,
+  })
 
-  useEffect(() => {
-    const fetchOrders = async () => {
-      try {
-        const response = await fetch('/api/orders', {
-          cache: 'no-store',
-          credentials: 'include',
-        })
-
-        const data = await response.json()
-        if (!response.ok) {
-          throw new Error(data.message || 'Unable to fetch customers')
-        }
-
-        setOrders(data.orders ?? [])
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Unable to load customers')
-      } finally {
-        setLoading(false)
-      }
-    }
-
-    fetchOrders()
-  }, [])
-
-  const customerMap = new Map<string, Customer>()
-  for (const order of orders) {
-    const key = order.phone.trim().replace(/\D/g, '')
-    const customer = customerMap.get(key)
-
-    if (!customer) {
-      customerMap.set(key, {
-        name: order.customerName,
-        phone: order.phone,
-        orderCount: 1,
-        paidTotal: order.paymentStatus === 'PAID' ? order.totalAmount : 0,
-        latestOrder: order.createdAt,
-        address: order.address,
+  async function fetchCustomers() {
+    setLoading(true)
+    setError('')
+    try {
+      const params = new URLSearchParams({
+        page: String(page),
+        limit: '20',
       })
-      continue
-    }
+      if (search.trim()) params.set('search', search.trim())
 
-    customer.orderCount += 1
-    if (order.paymentStatus === 'PAID') {
-      customer.paidTotal += order.totalAmount
-    }
-    if (new Date(order.createdAt) > new Date(customer.latestOrder)) {
-      customer.name = order.customerName
-      customer.latestOrder = order.createdAt
-      customer.address = order.address ?? customer.address
-    } else if (!customer.address && order.address) {
-      customer.address = order.address
+      const response = await fetch(`/api/admin/customers?${params.toString()}`, {
+        cache: 'no-store',
+        credentials: 'include',
+      })
+      const data = await response.json()
+      if (!response.ok) {
+        throw new Error(data.message || 'Unable to fetch customers')
+      }
+      setCustomers(Array.isArray(data.customers) ? data.customers : [])
+      setPagination(data.pagination ?? {
+        page,
+        limit: 20,
+        total: Array.isArray(data.customers) ? data.customers.length : 0,
+        totalPages: 1,
+      })
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Unable to load customers')
+    } finally {
+      setLoading(false)
     }
   }
 
-  const normalizedSearch = search.trim().toLowerCase()
-  const customers = Array.from(customerMap.values())
-    .filter((customer) =>
-      `${customer.name} ${customer.phone}`.toLowerCase().includes(normalizedSearch),
-    )
-    .sort((first, second) =>
-      new Date(second.latestOrder).getTime() - new Date(first.latestOrder).getTime(),
-    )
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void fetchCustomers()
+    }, search ? 300 : 0)
+    return () => window.clearTimeout(timer)
+  }, [page, search])
+
+  async function toggleActive(customer: Customer) {
+    setUpdatingId(customer.id)
+    setError('')
+    try {
+      const response = await fetch(`/api/admin/customers/${customer.id}/active`, {
+        method: 'PATCH',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ active: !customer.active }),
+      })
+      const data = await response.json()
+      if (!response.ok) {
+        throw new Error(data.message || 'Unable to update customer')
+      }
+      setCustomers((current) =>
+        current.map((item) =>
+          item.id === customer.id
+            ? { ...item, active: data.customer.active }
+            : item,
+        ),
+      )
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Unable to update customer')
+    } finally {
+      setUpdatingId(null)
+    }
+  }
+
+  function submitSearch(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setPage(1)
+  }
 
   return (
     <AdminLayout>
@@ -107,29 +119,35 @@ function AdminCustomersPage() {
           <div>
             <h1 className="text-3xl font-bold text-primary">Customers</h1>
             <p className="mt-2 text-muted-foreground">
-              Customers are listed from existing orders. Paid totals include paid orders only.
+              Search registered customers and control account access.
             </p>
           </div>
-          <label className="grid gap-1.5 text-sm font-medium sm:w-80">
-            Search customers
-            <input
-              type="search"
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-              placeholder="Name or phone number"
-              className="h-11 rounded-lg border border-border bg-white px-3 font-normal outline-none focus:ring-2 focus:ring-primary"
-            />
-          </label>
+          <form onSubmit={submitSearch} className="grid gap-1.5 text-sm font-medium sm:w-80">
+            <label htmlFor="admin-customer-search">Search customers</label>
+            <div className="flex gap-2">
+              <input
+                id="admin-customer-search"
+                type="search"
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+                placeholder="Name, email or phone"
+                className="h-11 min-w-0 flex-1 rounded-lg border border-border bg-white px-3 font-normal outline-none focus:ring-2 focus:ring-primary"
+              />
+              <button type="submit" className="rounded-lg border border-border px-3 text-sm">
+                Search
+              </button>
+            </div>
+          </form>
           <Link
             href="/"
-            className="rounded-lg border border-border px-4 py-2 text-sm font-medium hover:bg-muted ml-4"
+            className="rounded-lg border border-border px-4 py-2 text-sm font-medium hover:bg-muted sm:ml-4"
           >
             View Store
           </Link>
         </div>
 
         {error && (
-          <div className="mt-6 rounded-xl border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive">
+          <div role="alert" className="mt-6 rounded-xl border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive">
             {error}
           </div>
         )}
@@ -138,50 +156,88 @@ function AdminCustomersPage() {
           <div className="mt-8 rounded-xl border border-border p-10 text-center">
             Loading customers...
           </div>
-        ) : !error && customers.length === 0 ? (
+        ) : customers.length === 0 ? (
           <div className="mt-8 rounded-xl border border-border p-10 text-center shadow-sm">
             <h2 className="text-xl font-semibold text-primary">
-              {orders.length === 0 ? 'No customers yet' : 'No matching customers'}
+              {pagination.total === 0 ? 'No customers yet' : 'No matching customers'}
             </h2>
             <p className="mt-2 text-muted-foreground">
-              {orders.length === 0
-                ? 'Customer details will appear here after real orders are placed.'
-                : 'Try a different name or phone number.'}
+              {pagination.total === 0
+                ? 'Registered customer accounts will appear here.'
+                : 'Try a different name, email or phone number.'}
             </p>
           </div>
-        ) : !error ? (
+        ) : (
           <div className="mt-8 divide-y divide-border rounded-xl border border-border bg-white shadow-sm">
             {customers.map((customer) => (
-              <article key={customer.phone} className="grid gap-4 p-5 sm:grid-cols-2 lg:grid-cols-4">
-                <div>
+              <article key={customer.id} className="grid gap-4 p-5 sm:grid-cols-2 lg:grid-cols-5">
+                <div className="lg:col-span-2">
                   <h2 className="font-semibold text-primary">{customer.name}</h2>
-                  <a className="mt-1 text-sm text-muted-foreground hover:underline" href={`tel:${customer.phone}`}>
-                    {customer.phone}
-                  </a>
-                </div>
-                <p className="text-sm">
-                  <span className="block text-muted-foreground">Orders</span>
-                  <span className="mt-1 block font-medium text-primary">{customer.orderCount}</span>
-                </p>
-                <p className="text-sm">
-                  <span className="block text-muted-foreground">Paid total</span>
-                  <span className="mt-1 block font-medium text-primary">₹{customer.paidTotal.toLocaleString('en-IN')}</span>
-                </p>
-                <div className="text-sm">
-                  <span className="block text-muted-foreground">Latest order</span>
-                  <span className="mt-1 block font-medium text-primary">
-                    {new Date(customer.latestOrder).toLocaleDateString('en-IN')}
-                  </span>
-                  {customer.address && (
-                    <span className="mt-1 block text-muted-foreground">
-                      {customer.address.addressLine}, {customer.address.city} {customer.address.pincode}
-                    </span>
+                  {customer.email && (
+                    <a className="mt-1 block text-sm text-muted-foreground hover:underline" href={`mailto:${customer.email}`}>
+                      {customer.email}
+                    </a>
                   )}
+                  {customer.phone && (
+                    <a className="mt-1 block text-sm text-muted-foreground hover:underline" href={`tel:${customer.phone}`}>
+                      {customer.phone}
+                    </a>
+                  )}
+                </div>
+                <div className="text-sm">
+                  <span className="block text-muted-foreground">Status</span>
+                  <span className={`mt-1 inline-block rounded-full px-2.5 py-1 text-xs font-semibold ${customer.active ? 'bg-green-50 text-green-700' : 'bg-red-50 text-red-700'}`}>
+                    {customer.active ? 'Active' : 'Inactive'}
+                  </span>
+                </div>
+                <div className="text-sm">
+                  <span className="block text-muted-foreground">Joined</span>
+                  <span className="mt-1 block font-medium text-primary">
+                    {new Date(customer.createdAt).toLocaleDateString('en-IN')}
+                  </span>
+                </div>
+                <div className="flex items-end">
+                  <button
+                    type="button"
+                    disabled={updatingId === customer.id}
+                    onClick={() => void toggleActive(customer)}
+                    className={`rounded-lg border px-3 py-2 text-sm font-medium disabled:opacity-60 ${customer.active ? 'border-destructive/30 text-destructive' : 'border-green-300 text-green-700'}`}
+                  >
+                    {updatingId === customer.id
+                      ? 'Saving…'
+                      : customer.active
+                        ? 'Deactivate'
+                        : 'Activate'}
+                  </button>
                 </div>
               </article>
             ))}
           </div>
-        ) : null}
+        )}
+
+        {!loading && pagination.totalPages > 1 && (
+          <div className="mt-6 flex items-center justify-between">
+            <button
+              type="button"
+              disabled={page <= 1}
+              onClick={() => setPage((current) => Math.max(1, current - 1))}
+              className="rounded-lg border border-border px-4 py-2 text-sm disabled:opacity-50"
+            >
+              Previous
+            </button>
+            <span className="text-sm text-muted-foreground">
+              Page {pagination.page} of {pagination.totalPages}
+            </span>
+            <button
+              type="button"
+              disabled={page >= pagination.totalPages}
+              onClick={() => setPage((current) => current + 1)}
+              className="rounded-lg border border-border px-4 py-2 text-sm disabled:opacity-50"
+            >
+              Next
+            </button>
+          </div>
+        )}
       </div>
     </AdminLayout>
   )

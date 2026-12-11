@@ -1,4 +1,4 @@
-'use client'
+﻿'use client'
 
 import Link from 'next/link'
 import { useEffect, useRef, useState } from 'react'
@@ -21,6 +21,15 @@ type RazorpayInstance = {
       error?: { description?: string }
     }) => void,
   ) => void
+}
+
+type SavedAddress = {
+  id: string
+  label: string
+  addressLine: string
+  city: string
+  pincode: string
+  isDefault: boolean
 }
 
 declare global {
@@ -106,6 +115,7 @@ export default function CheckoutPage() {
   const [addressLine, setAddressLine] = useState('')
   const [city, setCity] = useState('')
   const [pincode, setPincode] = useState('')
+  const [savedAddresses, setSavedAddresses] = useState<SavedAddress[]>([])
 
   const [scheduledDate, setScheduledDate] = useState('')
   const [scheduledTime, setScheduledTime] =
@@ -189,6 +199,25 @@ export default function CheckoutPage() {
         setCustomerName((current) => current || data.user.name)
         setCustomerEmail((current) => current || data.user.email || '')
         setPhone((current) => current || data.user.phone)
+        void fetch('/api/auth/addresses', {
+          credentials: 'include',
+          cache: 'no-store',
+        })
+          .then(async (addressesResponse) => {
+            if (!addressesResponse.ok) return
+            const addressesData = await safeJson(addressesResponse)
+            const addresses = Array.isArray(addressesData?.addresses)
+              ? addressesData.addresses as SavedAddress[]
+              : []
+            setSavedAddresses(addresses)
+            const defaultAddress = addresses.find((address) => address.isDefault) ?? addresses[0]
+            if (defaultAddress) {
+              setAddressLine((current) => current || defaultAddress.addressLine)
+              setCity((current) => current || defaultAddress.city)
+              setPincode((current) => current || defaultAddress.pincode)
+            }
+          })
+          .catch(() => undefined)
       })
       .catch(() => undefined)
   }, [])
@@ -226,7 +255,7 @@ export default function CheckoutPage() {
       <main className="mx-auto max-w-3xl px-4 py-20 sm:px-6">
         <div className="rounded-[2rem] border border-border bg-card p-12 text-center shadow-sm">
           <div className="mx-auto flex h-20 w-20 items-center justify-center rounded-full bg-cream text-primary-foreground text-4xl">
-            🛒
+            ðŸ›’
           </div>
 
           <h1 className="mt-8 text-3xl font-semibold text-primary tracking-tight">
@@ -347,7 +376,7 @@ export default function CheckoutPage() {
               err instanceof Error
                 ? err.message
                 : 'Payment verification failed.'
-            } Your order ${orderNumber} is saved — do not pay again. If money was deducted, contact us on WhatsApp.`,
+            } Your order ${orderNumber} is saved â€” do not pay again. If money was deducted, contact us on WhatsApp.`,
           )
 
           setIsSubmitting(false)
@@ -357,7 +386,7 @@ export default function CheckoutPage() {
       modal: {
         ondismiss: () => {
           setError(
-            `Payment was cancelled. Your order ${orderNumber} is saved — press the pay button to try again.`,
+            `Payment was cancelled. Your order ${orderNumber} is saved â€” press the pay button to try again.`,
           )
 
           setIsSubmitting(false)
@@ -373,7 +402,7 @@ export default function CheckoutPage() {
             failureResponse?.error?.description
               ? `: ${failureResponse.error.description}`
               : ''
-          }. Your order ${orderNumber} is saved — you can try again.`,
+          }. Your order ${orderNumber} is saved â€” you can try again.`,
         )
 
         setIsSubmitting(false)
@@ -622,7 +651,7 @@ export default function CheckoutPage() {
           href="/products"
           className="inline-flex items-center gap-1.5 text-sm font-medium text-primary hover:text-primary transition-colors"
         >
-          <span>←</span> Continue shopping
+          <span>â†</span> Continue shopping
         </Link>
 
         <h1 className="mt-4 text-3xl font-semibold text-primary tracking-tight">
@@ -714,6 +743,9 @@ export default function CheckoutPage() {
                 <p className="text-sm text-foreground mb-6">
                   We&apos;ll use this to confirm your order.
                 </p>
+              {!isAuthenticated && (
+                <p className="mb-6 text-sm text-foreground">Already have an account? <Link href="/account/login?next=%2Fcheckout" className="font-medium text-primary underline underline-offset-2">Sign in</Link> to use saved details and addresses.</p>
+              )}
 
                 <div className="mt-6 grid gap-5">
                   <div>
@@ -818,7 +850,7 @@ export default function CheckoutPage() {
                   disabled={isSubmitting}
                   className="mt-6 inline-flex items-center gap-2 rounded-xl bg-caramel px-6 py-3.5 font-medium text-caramel-foreground shadow-sm hover:bg-caramel/90 disabled:opacity-60 transition-colors"
                 >
-                  Continue <span aria-hidden="true">›</span>
+                  Continue <span aria-hidden="true">â€º</span>
                 </button>
               </div>
             )}
@@ -898,6 +930,34 @@ export default function CheckoutPage() {
 
               {fulfilment === 'delivery' && (
                 <div className="mt-8 grid gap-5">
+                  {savedAddresses.length > 0 && (
+                    <div>
+                      <label className="mb-2 block text-sm font-medium text-foreground">
+                        Saved address
+                      </label>
+                      <select
+                        value=""
+                        onChange={(event) => {
+                          const address = savedAddresses.find((item) => item.id === event.target.value)
+                          if (!address) return
+                          setAddressLine(address.addressLine)
+                          setCity(address.city)
+                          setPincode(address.pincode)
+                          clearFieldError('addressLine')
+                          clearFieldError('city')
+                          clearFieldError('pincode')
+                        }}
+                        className="w-full rounded-xl border border-border px-4 py-3 outline-none focus:ring-2 focus:ring-caramel"
+                      >
+                        <option value="">Choose a saved address</option>
+                        {savedAddresses.map((address) => (
+                          <option key={address.id} value={address.id}>
+                            {address.label} - {address.addressLine}, {address.city} {address.pincode}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
                   <div>
                     <label className="mb-2 block text-sm font-medium text-foreground">
                       Address
@@ -989,7 +1049,7 @@ export default function CheckoutPage() {
                   onClick={() => setActiveStep('details')}
                   className="text-sm text-foreground hover:text-foreground underline"
                 >
-                  ← Back
+                  â† Back
                 </button>
                 <button
                   type="button"
@@ -1025,7 +1085,7 @@ export default function CheckoutPage() {
                   disabled={isSubmitting}
                   className="ml-auto inline-flex items-center gap-2 rounded-xl bg-caramel px-6 py-3.5 font-medium text-caramel-foreground shadow-sm hover:bg-caramel/90 disabled:opacity-60 transition-colors"
                 >
-                  Continue <span aria-hidden="true">›</span>
+                  Continue <span aria-hidden="true">â€º</span>
                 </button>
               </div>
             </div>
@@ -1043,7 +1103,7 @@ export default function CheckoutPage() {
 
               <div className="mt-8 grid gap-5 sm:grid-cols-2">
                 <div>
-                  <label className="mb-2 block text-sm font-medium text-foreground">
+                  <label htmlFor="checkout-scheduled-date" className="mb-2 block text-sm font-medium text-foreground">
                     Date
                   </label>
                   {fieldErrors.scheduledDate && (
@@ -1052,6 +1112,7 @@ export default function CheckoutPage() {
                     </p>
                   )}
                   <input
+                    id="checkout-scheduled-date"
                     type="date"
                     min={getTodayInIST()}
                     value={scheduledDate}
@@ -1102,7 +1163,7 @@ export default function CheckoutPage() {
                   onClick={() => setActiveStep('fulfilment')}
                   className="text-sm text-foreground hover:text-foreground underline"
                 >
-                  ← Back
+                  â† Back
                 </button>
                 <button
                   type="button"
@@ -1127,7 +1188,7 @@ export default function CheckoutPage() {
                   disabled={isSubmitting}
                   className="ml-auto inline-flex items-center gap-2 rounded-xl bg-caramel px-6 py-3.5 font-medium text-caramel-foreground shadow-sm hover:bg-caramel/90 disabled:opacity-60 transition-colors"
                 >
-                  Continue <span aria-hidden="true">›</span>
+                  Continue <span aria-hidden="true">â€º</span>
                 </button>
               </div>
             </div>
@@ -1178,7 +1239,7 @@ export default function CheckoutPage() {
                     >
                       <div className="font-semibold text-foreground">Online Payment</div>
                       <div className="mt-1 text-sm text-foreground">
-                        Pay securely via Razorpay — UPI,
+                        Pay securely via Razorpay â€” UPI,
                         cards & netbanking
                       </div>
                     </button>
@@ -1196,7 +1257,7 @@ export default function CheckoutPage() {
                     >
                       <div className="font-semibold text-foreground">Online Payment</div>
                       <div className="mt-1 text-sm text-foreground">
-                        Pay securely via Razorpay — UPI,
+                        Pay securely via Razorpay â€” UPI,
                         cards & netbanking
                       </div>
                     </button>
@@ -1225,7 +1286,7 @@ export default function CheckoutPage() {
                   onClick={() => setActiveStep('schedule')}
                   className="text-sm text-foreground hover:text-foreground underline"
                 >
-                  ← Back
+                  â† Back
                 </button>
                 <button
                   type="button"
@@ -1233,7 +1294,7 @@ export default function CheckoutPage() {
                   disabled={isSubmitting}
                   className="ml-auto inline-flex items-center gap-2 rounded-xl bg-caramel px-6 py-3.5 font-medium text-caramel-foreground shadow-sm hover:bg-caramel/90 disabled:opacity-60 transition-colors"
                 >
-                  Continue <span aria-hidden="true">›</span>
+                  Continue <span aria-hidden="true">â€º</span>
                 </button>
               </div>
             </div>
@@ -1256,7 +1317,7 @@ export default function CheckoutPage() {
                       {fulfilment === 'delivery' ? 'Delivery' : 'Pickup'}
                     </p>
                     <p className="text-xs text-foreground">
-                      {scheduledDate} · {scheduledTime}
+                      {scheduledDate} Â· {scheduledTime}
                     </p>
                   </div>
                   <p className="font-medium text-primary">
@@ -1279,7 +1340,7 @@ export default function CheckoutPage() {
                           {line.product.name}
                         </p>
                         <p className="text-sm text-foreground">
-                          {line.variant.label} ×{' '}
+                          {line.variant.label} Ã—{' '}
                           {line.item.quantity}
                         </p>
                       </div>
@@ -1312,7 +1373,7 @@ export default function CheckoutPage() {
                       {pendingOnlineOrder}
                     </span>{' '}
                     is awaiting payment. Press the button
-                    below to pay — you will not be charged
+                    below to pay â€” you will not be charged
                     twice for the same order.
                   </div>
                 )}
@@ -1330,7 +1391,7 @@ export default function CheckoutPage() {
                   onClick={() => setActiveStep('payment')}
                   className="text-sm text-muted-foreground hover:text-foreground underline"
                 >
-                  ← Back
+                  â† Back
                 </button>
                 <button
                   type="button"
@@ -1340,8 +1401,8 @@ export default function CheckoutPage() {
                 >
                   {isSubmitting
                     ? payment === 'online'
-                      ? 'Processing Payment…'
-                      : 'Placing Order…'
+                      ? 'Processing Paymentâ€¦'
+                      : 'Placing Orderâ€¦'
                     : pendingOnlineOrder
                       ? 'Retry Payment'
                       : payment === 'online'
@@ -1374,7 +1435,7 @@ export default function CheckoutPage() {
                     {line.product.name}
                   </p>
                   <p className="text-sm text-foreground">
-                    {line.variant.label} ×{' '}
+                    {line.variant.label} Ã—{' '}
                     {line.item.quantity}
                   </p>
                 </div>
@@ -1435,7 +1496,7 @@ export default function CheckoutPage() {
                 {pendingOnlineOrder}
               </span>{' '}
               is awaiting payment. Press the pay button
-              below to pay — you will not be charged
+              below to pay â€” you will not be charged
               twice for the same order.
             </div>
           )}
@@ -1454,8 +1515,8 @@ export default function CheckoutPage() {
           >
             {isSubmitting
               ? payment === 'online'
-                ? 'Processing Payment…'
-                : 'Placing Order…'
+                ? 'Processing Paymentâ€¦'
+                : 'Placing Orderâ€¦'
               : pendingOnlineOrder
                 ? 'Retry Payment'
                 : payment === 'online'
@@ -1475,3 +1536,4 @@ export default function CheckoutPage() {
     </main>
   )
 }
+

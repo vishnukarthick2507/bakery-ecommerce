@@ -4,8 +4,15 @@ import {
   getUatSafeModeStartupErrorMessage,
   isUatSafeModeEnabled,
 } from "./uatSafeMode.js";
+import { logger } from "../lib/logger.js";
 
-export const connectDB = async (): Promise<void> => {
+/**
+ * Connect to MongoDB. Normal mode degrades safely (no process.exit) so the
+ * HTTP server can stay up and /health can report disconnected state.
+ * In UAT_SAFE_MODE, target validation/connection safety is enforced and
+ * failures throw a redacted-safe error for the caller to handle.
+ */
+export async function connectDB(): Promise<boolean> {
   try {
     const mongoURI = process.env.MONGODB_URI;
 
@@ -14,7 +21,8 @@ export const connectDB = async (): Promise<void> => {
     }
 
     if (!mongoURI) {
-      throw new Error("MONGODB_URI is not defined in .env");
+      logger.error("Database connection skipped: MONGODB_URI is not configured.");
+      return false;
     }
 
     await mongoose.connect(mongoURI, {
@@ -22,21 +30,18 @@ export const connectDB = async (): Promise<void> => {
       connectTimeoutMS: 10000,
     });
 
-    console.log("MongoDB connected successfully");
+    logger.info("MongoDB connected successfully");
+    return true;
   } catch (error) {
-    console.error(
-      "MongoDB connection failed:",
-      isUatSafeModeEnabled()
-        ? getUatSafeModeStartupErrorMessage(error)
-        : error instanceof Error
-          ? error.message
-          : error,
-    );
-    if (!isUatSafeModeEnabled()) {
-      console.error(
-        "Check that MONGODB_URI in backend/.env is correct and that this machine's IP is allowed in MongoDB Atlas (Network Access).",
-      );
+    if (isUatSafeModeEnabled()) {
+      throw new Error(getUatSafeModeStartupErrorMessage(error));
     }
-    process.exit(1);
+
+    logger.error(
+      "Database connection failed: " +
+        (error instanceof Error ? error.message : String(error)) +
+        ". Check MONGODB_URI and MongoDB Atlas Network Access. The HTTP server will keep running in degraded mode.",
+    );
+    return false;
   }
-};
+}

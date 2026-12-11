@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import bcrypt from "bcryptjs";
+import mongoose from "mongoose";
 import type { Response } from "express";
 import jwt from "jsonwebtoken";
 import { z } from "zod";
@@ -17,6 +18,8 @@ import {
   verifyOtp as verifyOtpCode,
 } from "../services/otpService.js";
 import { sendOtpEmail, isBrevoConfigured } from "../services/emailService.js";
+import { enqueueNotification } from "../services/notificationOutboxService.js";
+import { encryptOtpEmailPayload, encryptRegistrationEmailPayload } from "../services/otpEmailEnvelope.js";
 import {
   verifyGoogleIdToken,
   isGoogleConfigured,
@@ -30,7 +33,7 @@ const PHONE_PATTERN = /^[6-9]\d{9}$/;
 
 const otpSendSchema = z.object({
   email: z.string().trim().email().max(254).transform((email) => email.toLowerCase()),
-  purpose: z.enum(["LOGIN", "REGISTER", "AUTH", "GUEST_CHECKOUT", "PASSWORD_RESET"]).optional(),
+  purpose: z.enum(["LOGIN", "REGISTER", "AUTH", "GUEST_CHECKOUT"]).optional(),
 });
 
 const otpVerifySchema = z.object({
@@ -259,96 +262,78 @@ export const registerCustomer = async (
 
   const { name, email, phone, password } = parsed.data;
 
+  let cooldownClaim: Awaited<ReturnType<typeof claimOtpSendCooldown>> | undefined;
+  let cooldownCommitted = false;
+  let cooldownReleased = false;
   try {
     const genericRegisterResponse = {
       message:
         "If an account does not already exist for this email, a verification code has been sent. Please check your email.",
     };
 
-    // Check if email already exists as an active customer - generic response
-    // to avoid email enumeration.
-    const existingUser = await User.findOne({ email }).lean();
-    if (existingUser) {
+    // Uniform cooldown for all valid registration requests (no account-existence branching).
+    // F6: registration is async (outbox) so OTP-session recency is not the source of truth;
+    // atomic REGISTER cooldown claim below is authoritative.
+    try {
+      cooldownClaim = await claimOtpSendCooldown(email, "REGISTER");
+    } catch {
+      console.error("Registration request could not be processed.");
       res.status(200).json(genericRegisterResponse);
       return;
     }
 
-    // Check if phone already exists as an active customer or pending registration.
-    // Return the same generic response to avoid phone-number/account-state
-    // enumeration via status code or message differences.
+    if (!("claim" in cooldownClaim)) {
+      res.status(429).json({
+        message: "Please wait before requesting another verification code.",
+        retryAfter: cooldownClaim.retryAfter,
+      });
+      return;
+    }
+
     const normalizedPhone = normalizePhone(phone);
-    const existingPhoneUser = await User.findOne({ phone: normalizedPhone }).lean();
-    const existingPendingPhone = await PendingRegistration.findOne({
-      phone: normalizedPhone,
-    }).lean();
-    if (existingPhoneUser || existingPendingPhone) {
-      res.status(200).json(genericRegisterResponse);
-      return;
-    }
-
-    // Pending registration for the same email: keep the existing pending record
-    // and OTP/session state intact (no resend/state mutation/takeover path) while
-    // returning the same generic public response.
-    const existingPending = await PendingRegistration.findOne({ email }).lean();
-    if (existingPending) {
-      res.status(200).json(genericRegisterResponse);
-      return;
-    }
-
-    // Remove any existing pending registration for this email.
-    await PendingRegistration.deleteOne({ email });
-
-    // Hash the password now so it's ready when OTP is verified.
-    const passwordHash = await bcrypt.hash(password, 12);
-
-    // Store pending registration data.
-    await PendingRegistration.create({
+    const otp = generateOtp();
+    const encryptedPayload = encryptRegistrationEmailPayload({
       email,
       name: name.trim(),
       phone: normalizedPhone,
-      passwordHash,
-      expiresAt: new Date(Date.now() + REGISTRATION_TOKEN_EXPIRY_MS),
+      password,
+      otp,
     });
 
-    // Send OTP (real provider in normal mode; suppressed in UAT_SAFE_MODE).
-    const otp = generateOtp();
-    if (isUatExternalSideEffectsBlocked()) {
-      logUatSuppressed("auth.otp.register", { purpose: "REGISTER" });
-      await createOtpSession(email, "REGISTER", otp);
-      res.status(200).json({
-        ...genericRegisterResponse,
-        uatSuppressed: true,
-      });
+    const queued = await enqueueNotification({
+      idempotencyKey: `registration:${cooldownClaim.claim.claimId}`,
+      channel: "EMAIL",
+      recipient: email,
+      params: [encryptedPayload],
+      eventType: "REGISTRATION_OTP",
+    });
+
+    if (!queued.enqueued && !queued.duplicate) {
+      await releaseOtpSendCooldown(cooldownClaim.claim).catch(() => undefined);
+      cooldownReleased = true;
+      console.error("Registration request could not be queued for delivery.");
+      res.status(200).json(genericRegisterResponse);
       return;
     }
 
-    if (!isBrevoConfigured()) {
-      // Clean up pending registration if email is not configured.
-      await PendingRegistration.deleteOne({ email });
-      res.status(503).json({
-        message: "Email service is not configured. Please contact support.",
-        code: "EMAIL_CONFIG_MISSING",
-      });
-      return;
+    try {
+      await commitOtpSendCooldown(cooldownClaim.claim);
+      cooldownCommitted = true;
+    } catch {
+      // Claim remains active until expiry; keep response generic.
     }
-
-    const emailSent = await sendOtpEmail(email, otp, "REGISTER");
-    if (!emailSent) {
-      await PendingRegistration.deleteOne({ email });
-      res.status(502).json({
-        message: "Unable to send verification email. Please try again later.",
-        code: "EMAIL_DELIVERY_FAILED",
-      });
-      return;
-    }
-
-    // Create OTP session for verification.
-    await createOtpSession(email, "REGISTER", otp);
 
     res.status(200).json(genericRegisterResponse);
-  } catch (error) {
-    console.error("Customer registration failed:", error);
-    res.status(500).json({ message: "Unable to register" });
+  } catch {
+    if (cooldownClaim && "claim" in cooldownClaim && !cooldownCommitted && !cooldownReleased) {
+      await releaseOtpSendCooldown(cooldownClaim.claim).catch(() => undefined);
+      cooldownReleased = true;
+    }
+    console.error("Customer registration request failed.");
+    res.status(200).json({
+      message:
+        "If an account does not already exist for this email, a verification code has been sent. Please check your email.",
+    });
   }
 };
 
@@ -550,7 +535,7 @@ export const updateProfile = async (
           ...(normalizedPhone !== undefined ? { phone: normalizedPhone } : {}),
         },
       },
-      { new: true, select: "name email phone createdAt updatedAt" },
+      { returnDocument: "after", select: "name email phone createdAt updatedAt" },
     ).lean();
 
     if (!updated) {
@@ -571,6 +556,236 @@ export const updateProfile = async (
   } catch (error) {
     console.error("Profile update failed:", error);
     res.status(500).json({ message: "Unable to update profile" });
+  }
+};
+
+const customerAddressSchema = z.object({
+  label: z.string().trim().min(1).max(30).optional(),
+  addressLine: z.string().trim().min(3).max(300),
+  city: z.string().trim().min(2).max(100),
+  pincode: z.string().trim().regex(/^\d{6}$/, "Enter a valid 6-digit pincode"),
+  isDefault: z.boolean().optional(),
+});
+
+const updateCustomerAddressSchema = customerAddressSchema.partial();
+
+function serializeCustomerAddress(address: {
+  _id: mongoose.Types.ObjectId;
+  label: string;
+  addressLine: string;
+  city: string;
+  pincode: string;
+  isDefault: boolean;
+}) {
+  return {
+    id: address._id.toString(),
+    label: address.label,
+    addressLine: address.addressLine,
+    city: address.city,
+    pincode: address.pincode,
+    isDefault: address.isDefault,
+  };
+}
+
+export const getCustomerAddresses = async (
+  req: AuthRequest,
+  res: Response,
+): Promise<void> => {
+  if (!req.customer) {
+    res.status(401).json({ message: "Authentication required" });
+    return;
+  }
+
+  try {
+    const user = await User.findById(req.customer.id)
+      .select("addresses")
+      .lean();
+    if (!user) {
+      res.status(401).json({ message: "Customer account is unavailable" });
+      return;
+    }
+
+    const addresses = (user.addresses ?? []).map(serializeCustomerAddress);
+    res.status(200).json({ addresses });
+  } catch (error) {
+    console.error("Get customer addresses failed:", error);
+    res.status(500).json({ message: "Unable to fetch addresses" });
+  }
+};
+
+export const createCustomerAddress = async (
+  req: AuthRequest,
+  res: Response,
+): Promise<void> => {
+  if (!req.customer) {
+    res.status(401).json({ message: "Authentication required" });
+    return;
+  }
+
+  const parsed = customerAddressSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({
+      message: "Invalid address",
+      errors: parsed.error.flatten(),
+    });
+    return;
+  }
+
+  try {
+    const user = await User.findById(req.customer.id);
+    if (!user) {
+      res.status(401).json({ message: "Customer account is unavailable" });
+      return;
+    }
+    if ((user.addresses?.length ?? 0) >= 10) {
+      res.status(400).json({ message: "A maximum of 10 saved addresses is allowed" });
+      return;
+    }
+
+    const shouldBeDefault =
+      (user.addresses?.length ?? 0) === 0 ||
+      parsed.data.isDefault === true;
+
+    if (shouldBeDefault) {
+      for (const address of user.addresses) {
+        address.isDefault = false;
+      }
+    }
+
+    user.addresses.push({
+      _id: new mongoose.Types.ObjectId(),
+      label: parsed.data.label ?? "Address",
+      addressLine: parsed.data.addressLine,
+      city: parsed.data.city,
+      pincode: parsed.data.pincode,
+      isDefault: shouldBeDefault,
+    });
+
+    await user.save();
+    const created = user.addresses[user.addresses.length - 1];
+    if (!created) {
+      throw new Error("Address was not persisted");
+    }
+    res.status(201).json({ address: serializeCustomerAddress(created) });
+  } catch (error) {
+    console.error("Create customer address failed:", error);
+    res.status(500).json({ message: "Unable to save address" });
+  }
+};
+
+export const updateCustomerAddress = async (
+  req: AuthRequest,
+  res: Response,
+): Promise<void> => {
+  if (!req.customer) {
+    res.status(401).json({ message: "Authentication required" });
+    return;
+  }
+
+  const addressId = String(req.params.addressId ?? "").trim();
+  if (!mongoose.Types.ObjectId.isValid(addressId)) {
+    res.status(400).json({ message: "Invalid address ID" });
+    return;
+  }
+
+  const parsed = updateCustomerAddressSchema.safeParse(req.body);
+  if (!parsed.success || Object.keys(parsed.data).length === 0) {
+    res.status(400).json({
+      message: "Invalid address",
+      errors: parsed.success ? undefined : parsed.error.flatten(),
+    });
+    return;
+  }
+
+  try {
+    const user = await User.findById(req.customer.id);
+    if (!user) {
+      res.status(401).json({ message: "Customer account is unavailable" });
+      return;
+    }
+
+    const address = user.addresses.find(
+      (item) => item._id.toString() === addressId,
+    );
+    if (!address) {
+      res.status(404).json({ message: "Address not found" });
+      return;
+    }
+
+    if (parsed.data.label !== undefined) address.label = parsed.data.label;
+    if (parsed.data.addressLine !== undefined) address.addressLine = parsed.data.addressLine;
+    if (parsed.data.city !== undefined) address.city = parsed.data.city;
+    if (parsed.data.pincode !== undefined) address.pincode = parsed.data.pincode;
+
+    if (parsed.data.isDefault === true) {
+      for (const item of user.addresses) {
+        item.isDefault = false;
+      }
+      address.isDefault = true;
+    } else if (parsed.data.isDefault === false) {
+      address.isDefault = false;
+    }
+
+    if (!user.addresses.some((item) => item.isDefault) && user.addresses.length > 0) {
+      const firstAddress = user.addresses[0];
+      if (firstAddress) firstAddress.isDefault = true;
+    }
+
+    await user.save();
+    res.status(200).json({ address: serializeCustomerAddress(address) });
+  } catch (error) {
+    console.error("Update customer address failed:", error);
+    res.status(500).json({ message: "Unable to update address" });
+  }
+};
+
+export const deleteCustomerAddress = async (
+  req: AuthRequest,
+  res: Response,
+): Promise<void> => {
+  if (!req.customer) {
+    res.status(401).json({ message: "Authentication required" });
+    return;
+  }
+
+  const addressId = String(req.params.addressId ?? "").trim();
+  if (!mongoose.Types.ObjectId.isValid(addressId)) {
+    res.status(400).json({ message: "Invalid address ID" });
+    return;
+  }
+
+  try {
+    const user = await User.findById(req.customer.id);
+    if (!user) {
+      res.status(401).json({ message: "Customer account is unavailable" });
+      return;
+    }
+
+    const index = user.addresses.findIndex(
+      (item) => item._id.toString() === addressId,
+    );
+    if (index === -1) {
+      res.status(404).json({ message: "Address not found" });
+      return;
+    }
+
+    const removedAddress = user.addresses[index];
+    if (!removedAddress) {
+      res.status(404).json({ message: "Address not found" });
+      return;
+    }
+    const removedWasDefault = removedAddress.isDefault;
+    user.addresses.splice(index, 1);
+    if (removedWasDefault && user.addresses.length > 0) {
+      const firstAddress = user.addresses[0];
+      if (firstAddress) firstAddress.isDefault = true;
+    }
+
+    await user.save();
+    res.status(200).json({ message: "Address deleted successfully" });
+  } catch (error) {
+    console.error("Delete customer address failed:", error);
+    res.status(500).json({ message: "Unable to delete address" });
   }
 };
 
@@ -763,8 +978,8 @@ export const sendOtp = async (
         return;
       }
 
-      const emailSent = await sendOtpEmail(email, otp, purpose);
-      if (!emailSent) {
+      const emailResult = await sendOtpEmail(email, otp, purpose);
+      if (!emailResult.ok) {
         await releaseOtpSendCooldown(cooldownClaim.claim);
         res.status(502).json({
           message: "Unable to send OTP. Please try again later.",
@@ -831,6 +1046,16 @@ export const verifyOtp = async (
   const { email, otp } = parsed.data;
   const purpose: "LOGIN" | "REGISTER" | "AUTH" | "GUEST_CHECKOUT" | "PASSWORD_RESET" =
     parsed.data.purpose ?? "AUTH";
+
+  // PASSWORD_RESET OTP verification must use the dedicated reset-verification
+  // endpoint so the correct reset proof cookie is issued (not a registration proof).
+  if (purpose === "PASSWORD_RESET") {
+    res.status(400).json({
+      message: "Use the password reset verification flow.",
+      code: "RESET_VERIFICATION_REQUIRED",
+    });
+    return;
+  }
 
   try {
     const isValid = await verifyOtpCode(email, otp, purpose);
@@ -930,14 +1155,7 @@ export const forgotPassword = async (
 
   const { email } = parsed.data;
 
-  // Only send OTP if the email is registered.
-  const user = await User.findOne({ email }).lean();
-  if (!user) {
-    res.status(200).json(GENERIC_FORGOT_RESPONSE);
-    return;
-  }
-
-  // Enforce cooldown.
+  // Enforce cooldown for all requests to avoid account-existence enumeration.
   const retryAfter = await checkOtpCooldown(email, "PASSWORD_RESET");
   if (retryAfter !== null) {
     res.status(429).json({
@@ -964,6 +1182,55 @@ export const forgotPassword = async (
     return;
   }
 
+  // In production, perform identical request-path persistence for every valid
+  // email address. Account lookup and OTP-session creation happen in the worker
+  // so account existence does not change HTTP response-path database work.
+  if (process.env.NODE_ENV === "production") {
+    try {
+      const otp = generateOtp();
+      const encryptedOtp = encryptOtpEmailPayload(email, otp);
+      const queued = await enqueueNotification({
+        idempotencyKey: `password-reset:${cooldownClaim.claim.claimId}`,
+        channel: "EMAIL",
+        recipient: email,
+        params: [encryptedOtp],
+        eventType: "PASSWORD_RESET_OTP",
+      });
+
+      if (!queued.enqueued && !queued.duplicate) {
+        await releaseOtpSendCooldown(cooldownClaim.claim);
+        console.error("Forgot password email could not be queued for delivery.");
+        res.status(200).json(GENERIC_FORGOT_RESPONSE);
+        return;
+      }
+
+      await commitOtpSendCooldown(cooldownClaim.claim);
+      res.status(200).json(GENERIC_FORGOT_RESPONSE);
+      return;
+    } catch {
+      try {
+        await releaseOtpSendCooldown(cooldownClaim.claim);
+      } catch {
+        // The claim expires automatically if it cannot be released.
+      }
+      console.error("Forgot password request could not be queued.");
+      res.status(200).json(GENERIC_FORGOT_RESPONSE);
+      return;
+    }
+  }
+
+  // Only send OTP if the email is registered. Do not reveal existence.
+  const user = await User.findOne({ email }).lean();
+  if (!user) {
+    try {
+      await commitOtpSendCooldown(cooldownClaim.claim);
+    } catch {
+      // The claim expires automatically if it cannot be committed.
+    }
+    res.status(200).json(GENERIC_FORGOT_RESPONSE);
+    return;
+  }
+
   const otp = generateOtp();
   try {
     if (isUatExternalSideEffectsBlocked()) {
@@ -974,29 +1241,8 @@ export const forgotPassword = async (
       return;
     }
 
-    if (process.env.NODE_ENV === "production") {
-      if (!isBrevoConfigured()) {
-        await releaseOtpSendCooldown(cooldownClaim.claim);
-        console.error(
-          "Forgot password email delivery unavailable: email service is not configured.",
-        );
-        res.status(200).json(GENERIC_FORGOT_RESPONSE);
-        return;
-      }
-
-      const emailSent = await sendOtpEmail(email, otp, "PASSWORD_RESET");
-      if (!emailSent) {
-        await releaseOtpSendCooldown(cooldownClaim.claim);
-        console.error(
-          "Forgot password email delivery failed: unable to send reset email.",
-        );
-        res.status(200).json(GENERIC_FORGOT_RESPONSE);
-        return;
-      }
-    }
-
     await commitOtpSendCooldown(cooldownClaim.claim);
-    await createOtpSession(email, "PASSWORD_RESET" as "LOGIN" | "REGISTER" | "AUTH" | "GUEST_CHECKOUT" | "PASSWORD_RESET", otp);
+    await createOtpSession(email, "PASSWORD_RESET", otp);
 
     res.status(200).json(GENERIC_FORGOT_RESPONSE);
   } catch (error) {
@@ -1005,7 +1251,7 @@ export const forgotPassword = async (
     } catch {
       // The claim expires automatically if it cannot be released.
     }
-    console.error("Forgot password failed:", error);
+    console.error("Forgot password failed.");
     res.status(200).json(GENERIC_FORGOT_RESPONSE);
   }
 };
