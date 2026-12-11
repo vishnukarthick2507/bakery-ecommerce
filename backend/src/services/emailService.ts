@@ -71,6 +71,10 @@ type BrevoSendResult = {
   exception?: boolean;
 };
 
+export type EmailDeliveryResult =
+  | { ok: true; suppressed?: false }
+  | { ok: false; reason: "suppressed" | "not_configured" | "provider_rejected" | "ambiguous" };
+
 export function emitEmailSuppressionDiagnostic(context: string): void {
   try {
     console.info(
@@ -223,19 +227,19 @@ export async function sendOtpEmail(
   to: string,
   otp: string,
   purpose: "LOGIN" | "REGISTER" | "AUTH" | "GUEST_CHECKOUT" | "PASSWORD_RESET" = "LOGIN",
-): Promise<boolean> {
+): Promise<EmailDeliveryResult> {
   if (isUatExternalSideEffectsBlocked()) {
     logUatSuppressed("email.otp", { purpose });
     // Suppressed (not delivered to provider). Return non-success so callers do not
     // treat as successful external delivery; UAT-aware callers may proceed safely.
-    return false;
+    return { ok: false, reason: "suppressed" };
   }
 
   if (!isBrevoConfigured()) {
     console.error(
       "OTP email delivery failed: Brevo API is not configured. Set BREVO_API_KEY env var.",
     );
-    return false;
+    return { ok: false, reason: "not_configured" };
   }
 
   const { from, fromName } = getBrevoConfig();
@@ -254,15 +258,19 @@ export async function sendOtpEmail(
   );
 
   if (result.suppressed) {
-    return false;
+    return { ok: false, reason: "suppressed" };
   }
 
   if (!result.ok) {
+    if (result.exception) {
+      console.error("OTP email delivery outcome ambiguous: provider call failed after invocation.");
+      return { ok: false, reason: "ambiguous" };
+    }
     console.error("OTP email delivery failed: Brevo API did not accept the message.");
-    return false;
+    return { ok: false, reason: "provider_rejected" };
   }
 
-  return true;
+  return { ok: true };
 }
 type AdminLoginAlertInput = {
   username: string;

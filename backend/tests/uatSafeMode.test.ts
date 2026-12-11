@@ -153,7 +153,10 @@ describe("External side-effect blocking in UAT_SAFE_MODE", () => {
 
   it("blocks Brevo calls (OTP/admin/order/reschedule) without external network calls", async () => {
     expect(isUatExternalSideEffectsBlocked()).toBe(true);
-    await expect(sendOtpEmail("user@example.com", "123456", "AUTH")).resolves.toBe(false);
+    await expect(sendOtpEmail("user@example.com", "123456", "AUTH")).resolves.toEqual({
+      ok: false,
+      reason: "suppressed",
+    });
     await expect(sendAdminLoginAlert({ username: "admin", occurredAt: new Date() })).resolves.toBe(false);
     await expect(sendCustomerOrderEmailOnce({
       recipient: "user@example.com",

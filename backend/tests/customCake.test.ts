@@ -124,6 +124,44 @@ describe("Custom Cake Proposal Workflow", () => {
     }
   });
 
+  describe("Custom cake request detail authorization", () => {
+    it("allows an authenticated admin to read a custom cake request", async () => {
+      const admin = await Admin.findOne({ username: "testadmin" });
+      const requestDocument = await createTestCustomCakeRequest();
+      const adminToken = makeAdminToken(admin!._id.toString());
+
+      const response = await supertestRequest(app)
+        .get(`/api/custom-cake-requests/${requestDocument._id}`)
+        .set("Authorization", `Bearer ${adminToken}`);
+
+      expect(response.status).toBe(200);
+      expect(response.body.request.referenceNumber).toBe(requestDocument.referenceNumber);
+    });
+
+    it("allows an owning customer and rejects an unrelated customer", async () => {
+      const owner = await createTestCustomer();
+      const unrelated = await createTestCustomer();
+      const ownerPhone = owner.phone ?? "9840912345";
+      const requestDocument = await createTestCustomCakeRequest(
+        owner._id.toString(),
+        ownerPhone,
+      );
+      const ownerToken = makeCustomerToken(owner._id.toString());
+      const unrelatedToken = makeCustomerToken(unrelated._id.toString());
+
+      const ownerResponse = await supertestRequest(app)
+        .get(`/api/custom-cake-requests/${requestDocument._id}`)
+        .set("Authorization", `Bearer ${ownerToken}`);
+      expect(ownerResponse.status).toBe(200);
+
+      const unrelatedResponse = await supertestRequest(app)
+        .get(`/api/custom-cake-requests/${requestDocument._id}`)
+        .set("Authorization", `Bearer ${unrelatedToken}`);
+      expect(unrelatedResponse.status).toBe(403);
+      expect(unrelatedResponse.body.message).toContain("not authorized");
+    });
+  });
+
   describe("Admin propose proposal", () => {
     let adminToken: string;
 
@@ -244,6 +282,24 @@ describe("Custom Cake Proposal Workflow", () => {
 
       expect(response.status).toBe(400);
       expect(response.body.message).toContain("future");
+    });
+
+    it("admin cannot propose a calendar-impossible delivery date", async () => {
+      const request = await createTestCustomCakeRequest();
+      const response = await supertestRequest(app)
+        .patch(`/api/custom-cake-requests/${request._id}/propose`)
+        .set("Authorization", `Bearer ${adminToken}`)
+        .send({
+          proposedPrice: 1250,
+          proposedDeliveryDate: "2028-02-31",
+          proposedDeliveryTime: "2:00 PM - 4:00 PM",
+        });
+
+      expect(response.status).toBe(400);
+      expect(response.body.message).toBe("Invalid delivery date");
+      const unchanged = await CustomCakeRequest.findById(request._id).lean();
+      expect(unchanged?.status).toBe("PENDING");
+      expect(unchanged?.proposedPrice).toBeNull();
     });
 
     it("unauthenticated admin cannot propose", async () => {
@@ -852,5 +908,49 @@ describe("Custom Cake Proposal Workflow", () => {
     });
   });
 
+  describe("Custom cake reference image URL validation (H-002)", () => {
+    it("accepts empty referenceImageUrl and valid configured-cloud URL; rejects external URL", async () => {
+      process.env.CLOUDINARY_CLOUD_NAME = "testcloud";
+      process.env.CLOUDINARY_API_KEY = "testkey123";
+      process.env.CLOUDINARY_API_SECRET = "testsecret456";
+
+      const emptyRes = await supertestRequest(app)
+        .post("/api/custom-cake-requests")
+        .send({
+          name: "Test User",
+          phone: "9000000001",
+          flavour: "Vanilla",
+          weight: "1 kg",
+          theme: "Simple",
+          referenceImageUrl: "",
+        });
+      expect(emptyRes.status).toBe(201);
+
+      const validRes = await supertestRequest(app)
+        .post("/api/custom-cake-requests")
+        .send({
+          name: "Test User",
+          phone: "9000000002",
+          flavour: "Vanilla",
+          weight: "1 kg",
+          theme: "Simple",
+          referenceImageUrl:
+            "https://res.cloudinary.com/testcloud/image/upload/v1/sv-bakery/custom-cakes/ref.jpg",
+        });
+      expect(validRes.status).toBe(201);
+
+      const badRes = await supertestRequest(app)
+        .post("/api/custom-cake-requests")
+        .send({
+          name: "Test User",
+          phone: "9000000003",
+          flavour: "Vanilla",
+          weight: "1 kg",
+          theme: "Simple",
+          referenceImageUrl: "https://example.com/ref.jpg",
+        });
+      expect(badRes.status).toBe(400);
+    });
+  });
 
 });

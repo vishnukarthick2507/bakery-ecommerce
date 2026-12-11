@@ -1,0 +1,1 @@
+export function safeRedirectTarget(value: string | null): string | null

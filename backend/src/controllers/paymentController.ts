@@ -21,6 +21,27 @@ import {
 } from "../services/razorpay.js";
 import { isUatExternalSideEffectsBlocked } from "../config/uatSafeMode.js";
 import { logUatSuppressed } from "../services/uatSafetyLog.js";
+import { logger } from "../lib/logger.js";
+import { RazorpayWebhookEvent } from "../models/RazorpayWebhookEvent.js";
+import {
+  getRazorpayWebhookIndexStatus,
+} from "../config/razorpayWebhookIndexReadiness.js";
+
+const RAZORPAY_WEBHOOK_PROCESSING_LEASE_MS = 2 * 60 * 1000;
+const RAZORPAY_WEBHOOK_EVENT_ID_MAX_LENGTH = 256;
+
+function sanitizeWebhookError(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.replace(/\s+/g, " ").trim().slice(0, 500) || "Webhook processing failed";
+}
+
+function getRazorpayWebhookEventId(req: Request): string | undefined {
+  const raw = req.get("x-razorpay-event-id");
+  if (typeof raw !== "string") return undefined;
+  const value = raw.trim();
+  if (!value || value.length > RAZORPAY_WEBHOOK_EVENT_ID_MAX_LENGTH) return undefined;
+  return value;
+}
 
 /*
 |--------------------------------------------------------------------------
@@ -71,6 +92,8 @@ function verifySignature(
 export async function markOrderPaid(
   razorpayOrderId: string,
   razorpayPaymentId: string,
+  capturedAmountPaise?: number,
+  capturedCurrency?: string,
 ): Promise<void> {
   const session = await mongoose.startSession();
   let notificationOrder: IOrder | undefined;
@@ -86,18 +109,51 @@ export async function markOrderPaid(
       const capturedPaymentIds = order.razorpayPaymentIds ?? [];
       const wasPending = order.paymentStatus === "PENDING";
       const previouslyFailed = order.paymentStatus === "FAILED";
+
+      // Defensive capture validation (webhook payload fields only when supplied).
+      // Never invent missing values: absence is documented limitation, not a mismatch.
+      const expectedAmountPaise = toPaise(order.totalAmount);
+      const hasAmount = typeof capturedAmountPaise === "number" && Number.isSafeInteger(capturedAmountPaise) && capturedAmountPaise > 0;
+      const hasCurrency = typeof capturedCurrency === "string" && capturedCurrency.trim().length > 0;
+      const amountMismatch = !hasAmount || capturedAmountPaise !== expectedAmountPaise;
+      const currencyMismatch = !hasCurrency || capturedCurrency.trim().toUpperCase() !== "INR";
+      const captureMismatch = amountMismatch || currencyMismatch;
+      const captureMismatchReason = captureMismatch
+        ? `Captured payment amount/currency missing or mismatched (expected ${expectedAmountPaise} INR${hasAmount ? `, received ${capturedAmountPaise}` : ", amount missing or invalid"}${hasCurrency ? ` ${capturedCurrency.trim().toUpperCase()}` : ", currency missing"}); manual reconciliation required.`
+        : undefined;
+
       if (order.paymentStatus === "PAID") {
+        const existingIds = [...new Set(capturedPaymentIds)];
         if (
           order.razorpayPaymentId === razorpayPaymentId ||
-          capturedPaymentIds.includes(razorpayPaymentId)
+          existingIds.includes(razorpayPaymentId)
         ) {
+          // Same captured payment id: no-op. If capture metadata is present and mismatched,
+          // route to reconciliation without marking a clean success.
+          if (captureMismatch && order.reconciliationStatus !== "REVIEW_REQUIRED") {
+            order.razorpayPaymentIds = existingIds;
+            order.reconciliationStatus = "REVIEW_REQUIRED";
+            order.reconciliationReason = captureMismatchReason;
+            await order.save({ session });
+          }
           return null;
         }
 
-        order.razorpayPaymentIds = [...capturedPaymentIds, razorpayPaymentId];
+        const nextIds = [...new Set([...existingIds, razorpayPaymentId])];
+        const nextReason = captureMismatchReason
+          ?? "Multiple Razorpay payment IDs were captured for this order; verify the duplicate charge and arrange a refund manually.";
+        const stateChanged =
+          nextIds.length !== capturedPaymentIds.length ||
+          order.reconciliationStatus !== "REVIEW_REQUIRED" ||
+          order.reconciliationReason !== nextReason;
+
+        if (!stateChanged) {
+          return null;
+        }
+
+        order.razorpayPaymentIds = nextIds;
         order.reconciliationStatus = "REVIEW_REQUIRED";
-        order.reconciliationReason =
-          "Multiple Razorpay payment IDs were captured for this order; verify the duplicate charge and arrange a refund manually.";
+        order.reconciliationReason = nextReason;
         await order.save({ session });
         return null;
       }
@@ -115,15 +171,20 @@ export async function markOrderPaid(
         order.paidAt = new Date();
       }
 
-      order.paymentStatus = "PAID";
-      order.razorpayPaymentId = razorpayPaymentId;
+      if (!captureMismatch) {
+        order.paymentStatus = "PAID";
+        order.razorpayPaymentId = razorpayPaymentId;
+      }
 
       const inventoryUnavailable =
         order.inventoryStatus === "RELEASED" ||
         order.orderStatus === "CANCELLED" ||
         !order.inventoryStatus;
 
-      if (previouslyFailed) {
+      if (captureMismatch) {
+        order.reconciliationStatus = "REVIEW_REQUIRED";
+        order.reconciliationReason = captureMismatchReason;
+      } else if (previouslyFailed) {
         order.reconciliationStatus = "REVIEW_REQUIRED";
         order.reconciliationReason = "Payment was captured after the attempt had already failed and inventory was released; verify the charge and arrange fulfillment or refund manually.";
       } else if (inventoryUnavailable) {
@@ -137,10 +198,10 @@ export async function markOrderPaid(
           "A superseded Razorpay attempt was captured; verify duplicate payments and arrange a refund manually if needed.";
       }
 
-      if (!inventoryUnavailable && order.inventoryStatus === "RESERVED") {
+      if (!captureMismatch && !inventoryUnavailable && order.inventoryStatus === "RESERVED") {
         order.inventoryStatus = "COMMITTED";
       }
-      if (order.orderStatus === "PLACED" && order.inventoryStatus === "COMMITTED") {
+      if (!captureMismatch && order.orderStatus === "PLACED" && order.inventoryStatus === "COMMITTED") {
         if (order.reconciliationStatus !== "REVIEW_REQUIRED") {
           order.orderStatus = "PAYMENT_CONFIRMED";
         }
@@ -153,13 +214,12 @@ export async function markOrderPaid(
         try {
           await recalculateCustomerMetrics(order.userId);
         } catch (metricsError) {
-          console.error(
-            `Customer metrics recalculation failed for user ${order.userId}:`,
-            metricsError,
-          );
+          console.error("Customer metrics recalculation failed", {
+            reason: metricsError instanceof Error ? metricsError.name : "unknown",
+          });
         }
       }
-      return wasPending && !inventoryUnavailable && !supersededAttempt
+      return wasPending && !inventoryUnavailable && !supersededAttempt && !captureMismatch
         ? { order, paymentId: razorpayPaymentId }
         : null;
     });
@@ -208,10 +268,9 @@ export async function markOrderPaymentFailed(
         try {
           await recalculateCustomerMetrics(order.userId);
         } catch (metricsError) {
-          console.error(
-            `Customer metrics recalculation failed for user ${order.userId}:`,
-            metricsError,
-          );
+          console.error("Customer metrics recalculation failed", {
+            reason: metricsError instanceof Error ? metricsError.name : "unknown",
+          });
         }
       }
 
@@ -347,6 +406,13 @@ async function createRazorpayAttempt(
   );
 
   if (!updatedOrder) {
+    // Remote Razorpay order was created but could not be attached to the local order.
+    // Log only non-secret identifiers for manual reconciliation; do not claim attachment success.
+    logger.error("Razorpay order created remotely but local order attachment failed", {
+      orderNumber: order.orderNumber,
+      razorpayOrderId: razorpayOrder.id,
+      reason: "local_order_state_not_attachable",
+    });
     throw new Error("Order is no longer available for payment");
   }
 
@@ -679,25 +745,6 @@ export const verifyPayment = async (
       return;
     }
 
-    // Duplicate verification with the same payment is a no-op success.
-    if (order.paymentStatus === "PAID") {
-      if (
-        order.razorpayPaymentId === razorpay_payment_id ||
-        order.razorpayPaymentIds?.includes(razorpay_payment_id)
-      ) {
-        res.status(200).json({
-          message: "Payment already verified",
-          order: {
-            orderNumber: order.orderNumber,
-            paymentStatus: order.paymentStatus,
-            orderStatus: order.orderStatus,
-          },
-        });
-        return;
-      }
-
-    }
-
     const isValidSignature = verifySignature(
       `${razorpay_order_id}|${razorpay_payment_id}`,
       razorpay_signature,
@@ -721,7 +768,86 @@ export const verifyPayment = async (
       return;
     }
 
-    await markOrderPaid(razorpay_order_id, razorpay_payment_id);
+    let authoritativePayment: {
+      id?: unknown;
+      order_id?: unknown;
+      status?: unknown;
+      amount?: unknown;
+      currency?: unknown;
+    };
+    try {
+      authoritativePayment = await getRazorpayClient().payments.fetch(
+        razorpay_payment_id,
+      ) as typeof authoritativePayment;
+    } catch (error) {
+      logger.warn("Razorpay payment fetch failed during verification", {
+        errorName: error instanceof Error ? error.name : "Error",
+      });
+      res.status(502).json({
+        message: "Unable to verify payment with the payment provider",
+      });
+      return;
+    }
+
+    if (authoritativePayment.id !== razorpay_payment_id) {
+      res.status(400).json({ message: "Payment verification failed" });
+      return;
+    }
+
+    if (authoritativePayment.order_id !== razorpay_order_id) {
+      res.status(400).json({ message: "Payment verification failed" });
+      return;
+    }
+
+    if (authoritativePayment.status !== "captured") {
+      res.status(409).json({
+        message: "Payment has not been captured",
+      });
+      return;
+    }
+
+    if (
+      typeof authoritativePayment.amount !== "number" ||
+      !Number.isFinite(authoritativePayment.amount) ||
+      typeof authoritativePayment.currency !== "string"
+    ) {
+      res.status(502).json({
+        message: "Unable to verify authoritative payment details",
+      });
+      return;
+    }
+
+    // Duplicate verification with the same already-captured payment is a no-op.
+    // It is still reached only after signature and authoritative fetch checks.
+    if (order.paymentStatus === "PAID") {
+      if (
+        order.razorpayPaymentId === razorpay_payment_id ||
+        order.razorpayPaymentIds?.includes(razorpay_payment_id)
+      ) {
+        const expectedAmountPaise = toPaise(order.totalAmount);
+        const amountMatches = authoritativePayment.amount === expectedAmountPaise;
+        const currencyMatches =
+          authoritativePayment.currency.trim().toUpperCase() === "INR";
+        if (amountMatches && currencyMatches) {
+          res.status(200).json({
+            message: "Payment already verified",
+            order: {
+              orderNumber: order.orderNumber,
+              paymentStatus: order.paymentStatus,
+              orderStatus: order.orderStatus,
+            },
+          });
+          return;
+        }
+      }
+    }
+
+    await markOrderPaid(
+      razorpay_order_id,
+      razorpay_payment_id,
+      authoritativePayment.amount,
+      authoritativePayment.currency,
+    );
     const updated = await Order.findById(order._id).lean();
     if (!updated || updated.paymentStatus !== "PAID") {
       res.status(409).json({ message: "Unable to confirm payment state" });
@@ -747,6 +873,217 @@ export const verifyPayment = async (
     });
   }
 };
+
+type WebhookLedgerClaimResult =
+  | { action: "process"; attemptCount: number }
+  | { action: "skip"; status: number; body: Record<string, unknown> }
+  | { action: "retry_later"; status: number; body: Record<string, unknown> };
+
+async function claimRazorpayWebhookEvent(input: {
+  eventId: string;
+  eventType: string;
+  razorpayOrderId?: string;
+  razorpayPaymentId?: string;
+}): Promise<WebhookLedgerClaimResult> {
+  const now = new Date();
+  const leaseExpiresAt = new Date(now.getTime() + RAZORPAY_WEBHOOK_PROCESSING_LEASE_MS);
+  const baseSet: Record<string, unknown> = {
+    eventType: input.eventType,
+    processingStatus: "PROCESSING",
+    processingStartedAt: now,
+    leaseExpiresAt,
+  };
+  if (input.razorpayOrderId) baseSet.razorpayOrderId = input.razorpayOrderId;
+  if (input.razorpayPaymentId) baseSet.razorpayPaymentId = input.razorpayPaymentId;
+
+  const existing = await RazorpayWebhookEvent.findOne({ eventId: input.eventId }).lean();
+
+  if (existing) {
+    if (existing.processingStatus === "PROCESSED") {
+      return { action: "skip", status: 200, body: { received: true, duplicate: true } };
+    }
+
+    if (existing.processingStatus === "PROCESSING") {
+      const leaseActive =
+        existing.leaseExpiresAt instanceof Date && existing.leaseExpiresAt.getTime() > now.getTime();
+      if (leaseActive) {
+        // Active in-flight claim: do not falsely acknowledge as processed.
+        // Return retryable non-2xx so Razorpay can retry if the original worker crashes.
+        return {
+          action: "retry_later",
+          status: 409,
+          body: { message: "Webhook event is already processing", code: "WEBHOOK_EVENT_PROCESSING" },
+        };
+      }
+    }
+
+    const reclaimableStatuses: Array<"RECEIVED" | "FAILED" | "PROCESSING"> = ["RECEIVED", "FAILED", "PROCESSING"];
+    const reclaimed = await RazorpayWebhookEvent.findOneAndUpdate(
+      {
+        _id: existing._id,
+        $or: [
+          { processingStatus: { $in: ["RECEIVED", "FAILED"] } },
+          { processingStatus: "PROCESSING", leaseExpiresAt: { $lte: now } },
+          { processingStatus: "PROCESSING", leaseExpiresAt: { $exists: false } },
+        ],
+      },
+      {
+        $set: baseSet,
+        $inc: { attemptCount: 1 },
+        $unset: { processedAt: 1 },
+      },
+      { returnDocument: "after" },
+    ).lean();
+
+    if (reclaimed) {
+      return { action: "process", attemptCount: reclaimed.attemptCount ?? (existing.attemptCount ?? 0) + 1 };
+    }
+
+    // Lost race / state changed; re-read once.
+    const latest = await RazorpayWebhookEvent.findOne({ eventId: input.eventId }).lean();
+    if (latest?.processingStatus === "PROCESSED") {
+      return { action: "skip", status: 200, body: { received: true, duplicate: true } };
+    }
+    if (
+      latest?.processingStatus === "PROCESSING" &&
+      latest.leaseExpiresAt instanceof Date &&
+      latest.leaseExpiresAt.getTime() > now.getTime()
+    ) {
+      return {
+        action: "retry_later",
+        status: 409,
+        body: { message: "Webhook event is already processing", code: "WEBHOOK_EVENT_PROCESSING" },
+      };
+    }
+    // If it became reclaimable/failed between reads, ask caller to retry later safely.
+    return {
+      action: "retry_later",
+      status: 503,
+      body: { message: "Webhook event state changed; retry", code: "WEBHOOK_EVENT_RETRY" },
+    };
+  }
+
+  try {
+    const createData: Record<string, unknown> = {
+      eventId: input.eventId,
+      eventType: input.eventType,
+      processingStatus: "PROCESSING",
+      attemptCount: 1,
+      receivedAt: now,
+      processingStartedAt: now,
+      leaseExpiresAt,
+    };
+    if (input.razorpayOrderId) createData.razorpayOrderId = input.razorpayOrderId;
+    if (input.razorpayPaymentId) createData.razorpayPaymentId = input.razorpayPaymentId;
+
+    await RazorpayWebhookEvent.create(createData);
+    return { action: "process", attemptCount: 1 };
+  } catch (error) {
+    const code = (error as { code?: unknown } | null)?.code;
+    if (code !== 11000) {
+      throw error;
+    }
+  }
+
+  // Duplicate-key race: re-read and apply the same rules.
+  const raced = await RazorpayWebhookEvent.findOne({ eventId: input.eventId }).lean();
+  if (!raced) {
+    return {
+      action: "retry_later",
+      status: 503,
+      body: { message: "Webhook event claim race; retry", code: "WEBHOOK_EVENT_RETRY" },
+    };
+  }
+  if (raced.processingStatus === "PROCESSED") {
+    return { action: "skip", status: 200, body: { received: true, duplicate: true } };
+  }
+  if (raced.processingStatus === "PROCESSING") {
+    const leaseActive =
+      raced.leaseExpiresAt instanceof Date && raced.leaseExpiresAt.getTime() > now.getTime();
+    if (leaseActive) {
+      return {
+        action: "retry_later",
+        status: 409,
+        body: { message: "Webhook event is already processing", code: "WEBHOOK_EVENT_PROCESSING" },
+      };
+    }
+    const reclaimed = await RazorpayWebhookEvent.findOneAndUpdate(
+      {
+        _id: raced._id,
+        $or: [
+          { processingStatus: "PROCESSING", leaseExpiresAt: { $lte: now } },
+          { processingStatus: "PROCESSING", leaseExpiresAt: { $exists: false } },
+        ],
+      },
+      {
+        $set: baseSet,
+        $inc: { attemptCount: 1 },
+        $unset: { processedAt: 1 },
+      },
+      { returnDocument: "after" },
+    ).lean();
+    if (reclaimed) {
+      return { action: "process", attemptCount: reclaimed.attemptCount ?? (raced.attemptCount ?? 0) + 1 };
+    }
+  }
+  if (raced.processingStatus === "FAILED" || raced.processingStatus === "RECEIVED") {
+    const reclaimed = await RazorpayWebhookEvent.findOneAndUpdate(
+      { _id: raced._id, processingStatus: raced.processingStatus },
+      { $set: baseSet, $inc: { attemptCount: 1 }, $unset: { processedAt: 1 } },
+      { returnDocument: "after" },
+    ).lean();
+    if (reclaimed) {
+      return { action: "process", attemptCount: reclaimed.attemptCount ?? (raced.attemptCount ?? 0) + 1 };
+    }
+  }
+  return {
+    action: "retry_later",
+    status: 503,
+    body: { message: "Webhook event state changed; retry", code: "WEBHOOK_EVENT_RETRY" },
+  };
+}
+
+export async function markRazorpayWebhookEventProcessed(input: {
+  eventId: string;
+  attemptCount: number;
+}): Promise<boolean> {
+  const result = await RazorpayWebhookEvent.updateOne(
+    { eventId: input.eventId, processingStatus: "PROCESSING", attemptCount: input.attemptCount },
+    {
+      $set: {
+        processingStatus: "PROCESSED",
+        processedAt: new Date(),
+      },
+      $unset: {
+        processingStartedAt: 1,
+        leaseExpiresAt: 1,
+        lastError: 1,
+      },
+    },
+  );
+  return result.matchedCount === 1;
+}
+
+export async function markRazorpayWebhookEventFailed(input: {
+  eventId: string;
+  attemptCount: number;
+  error: unknown;
+}): Promise<boolean> {
+  const result = await RazorpayWebhookEvent.updateOne(
+    { eventId: input.eventId, processingStatus: "PROCESSING", attemptCount: input.attemptCount },
+    {
+      $set: {
+        processingStatus: "FAILED",
+        lastError: sanitizeWebhookError(input.error),
+      },
+      $unset: {
+        processingStartedAt: 1,
+        leaseExpiresAt: 1,
+      },
+    },
+  );
+  return result.matchedCount === 1;
+}
 
 /*
 |--------------------------------------------------------------------------
@@ -798,25 +1135,122 @@ export const handleWebhook = async (
     return;
   }
 
+  const indexStatus = getRazorpayWebhookIndexStatus();
+  if (!indexStatus.ready) {
+    logger.warn("Razorpay webhook blocked: required eventId unique index not verified", {
+      reason: indexStatus.reason,
+    });
+    res.status(503).json({
+      message: "Webhook processing temporarily unavailable",
+      code: "RAZORPAY_WEBHOOK_INDEX_NOT_READY",
+    });
+    return;
+  }
+
+  let claimedEventId: string | undefined;
+  let claimedAttemptCount: number | undefined;
+
   try {
     const event = JSON.parse(rawBody);
+    const eventType = typeof event?.event === "string" ? event.event : "unknown";
+    const entity = event?.payload?.payment?.entity;
+    const razorpayOrderId = typeof entity?.order_id === "string" ? entity.order_id : undefined;
+    const razorpayPaymentId = typeof entity?.id === "string" ? entity.id : undefined;
+    const eventId = getRazorpayWebhookEventId(req);
 
-    if (event?.event === "payment.captured") {
-      const entity = event.payload?.payment?.entity;
-
-      if (entity?.order_id && entity?.id) {
-        await markOrderPaid(entity.order_id, entity.id);
+    if (!eventId) {
+      // Missing/unusable event id: retain existing state-based idempotency behavior.
+      logger.warn("Razorpay webhook missing x-razorpay-event-id; using state-based idempotency fallback", {
+        eventType,
+        hasOrderId: Boolean(razorpayOrderId),
+        hasPaymentId: Boolean(razorpayPaymentId),
+      });
+    } else {
+      const claim = await claimRazorpayWebhookEvent({
+        eventId,
+        eventType,
+        ...(razorpayOrderId ? { razorpayOrderId } : {}),
+        ...(razorpayPaymentId ? { razorpayPaymentId } : {}),
+      });
+      if (claim.action === "skip") {
+        res.status(claim.status).json(claim.body);
+        return;
       }
-    } else if (event?.event === "payment.failed") {
-      const entity = event.payload?.payment?.entity;
+      if (claim.action === "retry_later") {
+        res.status(claim.status).json(claim.body);
+        return;
+      }
+      claimedEventId = eventId;
+      claimedAttemptCount = claim.attemptCount;
+    }
 
-      if (entity?.order_id) {
-        await markOrderPaymentFailed(entity.order_id);
+    if (eventType === "payment.captured") {
+      if (razorpayOrderId && razorpayPaymentId) {
+        const capturedAmountPaise =
+          typeof entity?.amount === "number"
+            ? entity.amount
+            : undefined;
+        const capturedCurrency =
+          typeof entity?.currency === "string" ? entity.currency : undefined;
+
+        await markOrderPaid(
+          razorpayOrderId,
+          razorpayPaymentId,
+          capturedAmountPaise,
+          capturedCurrency,
+        );
+      }
+    } else if (eventType === "payment.failed") {
+      if (razorpayOrderId) {
+        await markOrderPaymentFailed(razorpayOrderId);
+      }
+    }
+    // Unsupported/unknown event types: no business side effects; durable receipt is
+    // acknowledged below (when eventId is present) by marking the ledger PROCESSED.
+
+    if (claimedEventId && claimedAttemptCount !== undefined) {
+      const marked = await markRazorpayWebhookEventProcessed({
+        eventId: claimedEventId,
+        attemptCount: claimedAttemptCount,
+      });
+      if (!marked) {
+        // Stale worker lost ownership (e.g. lease expired and another worker reclaimed).
+        // Do not overwrite newer claim state; return retryable non-2xx.
+        logger.warn("Razorpay webhook event claim lost before PROCESSED update", {
+          eventId: claimedEventId,
+          attemptCount: claimedAttemptCount,
+        });
+        res.status(409).json({
+          message: "Webhook event claim lost; retry",
+          code: "WEBHOOK_EVENT_CLAIM_LOST",
+        });
+        return;
       }
     }
 
     res.status(200).json({ received: true });
   } catch (error) {
+    if (claimedEventId && claimedAttemptCount !== undefined) {
+      try {
+        const markedFailed = await markRazorpayWebhookEventFailed({
+          eventId: claimedEventId,
+          attemptCount: claimedAttemptCount,
+          error,
+        });
+        if (!markedFailed) {
+          logger.warn("Razorpay webhook event claim lost before FAILED update", {
+            eventId: claimedEventId,
+            attemptCount: claimedAttemptCount,
+          });
+        }
+      } catch (markError) {
+        logger.error("Failed to mark Razorpay webhook event as FAILED", {
+          eventId: claimedEventId,
+          error: sanitizeWebhookError(markError),
+        });
+      }
+    }
+
     console.error("Razorpay webhook handling failed:", error);
 
     res.status(500).json({

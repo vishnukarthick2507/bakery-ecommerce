@@ -4,6 +4,7 @@ import { beforeAll, beforeEach, afterAll, describe, expect, it, vi } from "vites
 import request from "supertest";
 
 import { Admin } from "../src/models/Admin.js";
+import { User } from "../src/models/User.js";
 import { connectTestDB, clearTestDB, disconnectTestDB } from "./testDatabase.js";
 import { createAuthTestApp } from "./authTestApp.js";
 import {
@@ -119,6 +120,92 @@ describe("Admin authentication API", () => {
     );
     const alertInput = vi.mocked(sendAdminLoginAlertOnce).mock.calls[0]![1];
     expect(JSON.stringify(alertInput)).not.toMatch(/password|otp|token|cookie|secret/i);
+  });
+
+  it("rejects an invalid customer id when toggling customer active state", async () => {
+    const admin = await Admin.findOne({ username: "testadmin" });
+    const adminToken = jwt.sign(
+      { adminId: admin!._id, username: "testadmin", role: "ADMIN", tokenVersion: 0 },
+      process.env.JWT_SECRET!,
+      { expiresIn: "7d" },
+    );
+
+    const response = await request(app)
+      .patch("/api/admin/customers/not-an-object-id/active")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ active: false });
+
+    expect(response.status).toBe(400);
+    expect(response.body.message).toBe("Invalid customer ID");
+  });
+
+  it("lists registered customers through the dedicated admin API", async () => {
+    const admin = await Admin.findOne({ username: "testadmin" });
+    await User.create({
+      name: "Listed Customer",
+      email: "listed.customer@example.com",
+      phone: "9876500001",
+      passwordHash: await bcrypt.hash("Password123", 10),
+      active: true,
+    });
+    const adminToken = jwt.sign(
+      { adminId: admin!._id, username: "testadmin", role: "ADMIN", tokenVersion: 0 },
+      process.env.JWT_SECRET!,
+      { expiresIn: "7d" },
+    );
+
+    const response = await request(app)
+      .get("/api/admin/customers?page=1&limit=20&search=Listed")
+      .set("Authorization", `Bearer ${adminToken}`);
+
+    expect(response.status).toBe(200);
+    expect(response.body.customers).toHaveLength(1);
+    expect(response.body.customers[0]).toMatchObject({
+      name: "Listed Customer",
+      email: "listed.customer@example.com",
+      phone: "9876500001",
+      active: true,
+    });
+    expect(response.body.pagination).toMatchObject({
+      page: 1,
+      limit: 20,
+      total: 1,
+      totalPages: 1,
+    });
+  });
+
+  it("allows an authenticated admin to deactivate a customer", async () => {
+    const admin = await Admin.findOne({ username: "testadmin" });
+    const customer = await User.create({
+      name: "Test Customer",
+      email: "active-state@example.com",
+      phone: "9876543210",
+      passwordHash: await bcrypt.hash("Password123", 10),
+      active: true,
+      tokenVersion: 0,
+    });
+    const adminToken = jwt.sign(
+      { adminId: admin!._id, username: "testadmin", role: "ADMIN", tokenVersion: 0 },
+      process.env.JWT_SECRET!,
+      { expiresIn: "7d" },
+    );
+
+    const response = await request(app)
+      .patch(`/api/admin/customers/${customer._id}/active`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({ active: false });
+
+    expect(response.status).toBe(200);
+    expect(response.body.customer).toMatchObject({
+      id: customer._id.toString(),
+      active: false,
+    });
+    const updated = await User.findById(customer._id).lean();
+    expect(updated?.active).toBe(false);
+    const revoked = await User.findById(customer._id)
+      .select("+tokenVersion")
+      .lean();
+    expect(revoked?.tokenVersion).toBe(1);
   });
 
   it("keeps successful login successful when alert delivery fails", async () => {

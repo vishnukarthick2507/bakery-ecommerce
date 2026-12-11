@@ -826,6 +826,114 @@ export const getMyOrderByNumber = async (
   }
 };
 
+export const cancelCustomerOrder = async (
+  req: AuthRequest,
+  res: Response,
+): Promise<void> => {
+  if (!req.customer) {
+    res.status(401).json({ message: "Authentication required" });
+    return;
+  }
+
+  const orderNumber = String(req.params.orderNumber ?? "")
+    .trim()
+    .toUpperCase();
+  if (!orderNumber) {
+    res.status(400).json({ message: "Order number is required" });
+    return;
+  }
+
+  const cancellableStatuses = new Set<OrderStatusValue>([
+    "PLACED",
+    "PAYMENT_CONFIRMED",
+    "CONFIRMED",
+    "PREPARING",
+    "READY",
+    "READY_FOR_PICKUP",
+  ]);
+
+  const session = await mongoose.startSession();
+  let cancelledOrder: IOrder | undefined;
+  try {
+    await session.withTransaction(async () => {
+      const order = await Order.findOne({
+        orderNumber,
+        userId: new mongoose.Types.ObjectId(req.customer!.id),
+      }).session(session);
+
+      if (!order) {
+        throw new OrderStatusError("Order not found", 404);
+      }
+      if (!cancellableStatuses.has(order.orderStatus as OrderStatusValue)) {
+        throw new OrderStatusError(
+          "This order can no longer be cancelled",
+          409,
+        );
+      }
+
+      if (order.inventoryStatus === "RESERVED") {
+        await restoreInventory(
+          session,
+          order.items
+            .filter((item: IOrderItem) => item.productId)
+            .map((item: IOrderItem) => ({
+              productId: item.productId!,
+              quantity: item.quantity,
+            })),
+          new mongoose.Types.ObjectId(order._id),
+          new mongoose.Types.ObjectId(req.customer!.id),
+        );
+        order.inventoryStatus = "RELEASED";
+        order.reservationExpiresAt = undefined;
+      }
+
+      if (order.paymentStatus === "PAID") {
+        order.reconciliationStatus = "REVIEW_REQUIRED";
+        order.reconciliationReason =
+          "Paid order was cancelled by the customer; confirm refund or another resolution manually.";
+      }
+
+      order.orderStatus = "CANCELLED";
+      await order.save({ session });
+      cancelledOrder = order;
+    });
+  } catch (error) {
+    if (error instanceof OrderStatusError) {
+      res.status(error.status).json({ message: error.message });
+      return;
+    }
+    console.error("Customer order cancellation failed:", error);
+    res.status(500).json({ message: "Unable to cancel order" });
+    return;
+  } finally {
+    await session.endSession();
+  }
+
+  if (!cancelledOrder) {
+    res.status(500).json({ message: "Unable to cancel order" });
+    return;
+  }
+
+  void notifyCustomerOrder(
+    cancelledOrder,
+    "CANCELLED",
+    `cancelled:${cancelledOrder.updatedAt?.toISOString() ?? cancelledOrder.orderStatus}`,
+    orderEmailDetails(cancelledOrder),
+  );
+
+  res.status(200).json({
+    message: "Order cancelled successfully",
+    order: {
+      orderNumber: cancelledOrder.orderNumber,
+      orderStatus: cancelledOrder.orderStatus,
+      paymentStatus: cancelledOrder.paymentStatus,
+      inventoryStatus: cancelledOrder.inventoryStatus,
+      reconciliationStatus: cancelledOrder.reconciliationStatus,
+      reconciliationReason: cancelledOrder.reconciliationReason,
+    },
+  });
+};
+
 const orderQuerySchema = z.object({
   page: z.string().optional(),
   limit: z.string().optional(),

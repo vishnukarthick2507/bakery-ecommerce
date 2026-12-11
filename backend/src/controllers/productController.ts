@@ -4,8 +4,11 @@ import { z } from "zod";
 
 import { Product } from "../models/Product.js";
 import {
+  CLOUDINARY_PRODUCT_FOLDER,
   deleteAsset,
-  extractPublicId,
+  extractCloudinaryPublicId,
+  getConfiguredCloudName,
+  isAllowedCloudinaryAssetUrl,
   isCloudinaryConfigured,
 } from "../services/cloudinary.js";
 import {
@@ -24,7 +27,24 @@ const productSchema = z.object({
 
   category: z.string().trim().min(1),
 
-  images: z.array(z.string()).optional(),
+  images: z
+    .array(
+      z
+        .string()
+        .trim()
+        .url()
+        .max(500)
+        .refine(
+          (value) =>
+            isAllowedCloudinaryAssetUrl(value, {
+              cloudName: getConfiguredCloudName(),
+              folder: CLOUDINARY_PRODUCT_FOLDER,
+              resourceType: "image",
+            }),
+          { message: "Image URL must be a valid Cloudinary product asset URL" },
+        ),
+    )
+    .optional(),
 
   stock: z.number().int().min(0).optional(),
 
@@ -560,9 +580,13 @@ export const updateProduct = async (
             continue;
           }
 
-          const publicId = extractPublicId(url);
+          const publicId = extractCloudinaryPublicId(url, {
+            cloudName: getConfiguredCloudName(),
+            folder: CLOUDINARY_PRODUCT_FOLDER,
+            resourceType: "image",
+          });
           if (publicId) {
-            await deleteAsset(publicId);
+            await deleteAsset(publicId, { expectedFolder: CLOUDINARY_PRODUCT_FOLDER });
           }
         } catch (cleanupError) {
           console.error(

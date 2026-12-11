@@ -146,6 +146,17 @@ function parseDate(value: string | undefined): Date | undefined {
   return Number.isNaN(d.getTime()) ? undefined : d;
 }
 
+function isValidDateRangeInput(
+  range: AnalyticsRange,
+  startDate: string | undefined,
+  endDate: string | undefined,
+): boolean {
+  if (range !== "custom") return true;
+  const start = parseDate(startDate);
+  const end = parseDate(endDate);
+  return Boolean(start && end && start.getTime() <= end.getTime());
+}
+
 function startOfDay(d: Date): Date {
   const result = new Date(d);
   result.setHours(0, 0, 0, 0);
@@ -282,6 +293,10 @@ export async function getAnalytics(
     }
 
     const { range, startDate, endDate } = parsed.data;
+    if (!isValidDateRangeInput(range, startDate, endDate)) {
+      res.status(400).json({ message: "Invalid date range" });
+      return;
+    }
     const dateFilter = buildDateFilter(
       range,
       parseDate(startDate),
@@ -830,6 +845,10 @@ export async function exportAnalytics(
     }
 
     const { range, startDate, endDate } = parsed.data;
+    if (!isValidDateRangeInput(range, startDate, endDate)) {
+      res.status(400).json({ message: "Invalid date range" });
+      return;
+    }
     const dateFilter = buildDateFilter(
       range,
       parseDate(startDate),

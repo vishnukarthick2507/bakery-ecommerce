@@ -61,7 +61,7 @@ describe("email safety suppression logging - PII safety (synthetic canaries only
 
   it("OTP suppression emits expected diagnostic fields and no canary PII/secrets", async () => {
     const result = await sendOtpEmail("test.customer@example.invalid", "TEST_OTP_123456", "LOGIN");
-    expect(result).toBe(false);
+    expect(result).toEqual({ ok: false, reason: "suppressed" });
     expect(fetchMock).not.toHaveBeenCalled();
 
     const logs = getLoggedStrings(infoSpy);

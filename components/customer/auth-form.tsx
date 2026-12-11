@@ -2,7 +2,7 @@
 
 import Link from 'next/link'
 import Script from 'next/script'
-import { useRouter } from 'next/navigation'
+import { useRouter, useSearchParams } from 'next/navigation'
 import {
   useCallback,
   useEffect,
@@ -13,6 +13,8 @@ import {
 import { Eye, EyeOff } from 'lucide-react'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
+import { clearPendingGuestCartMerge, emitCartAuthChanged, markPendingGuestCartMerge } from '@/lib/cart-storage'
+import { safeRedirectTarget } from '@/lib/safe-redirect.mjs'
 
 type AuthMode = 'login' | 'register'
 type AuthMethod = 'password' | 'email-otp'
@@ -38,6 +40,8 @@ declare global {
 
 export function CustomerAuthForm({ mode }: { mode: AuthMode }) {
   const router = useRouter()
+  const searchParams = useSearchParams()
+  const postAuthRedirect = safeRedirectTarget(searchParams.get('next')) ?? '/account'
 
   // ---- Google Identity Services state ----
   const [googleClientId, setGoogleClientId] = useState<string | null>(null)
@@ -146,12 +150,11 @@ export function CustomerAuthForm({ mode }: { mode: AuthMode }) {
           throw err
         }
 
+        markPendingGuestCartMerge()
+        emitCartAuthChanged()
         const redirectTo = (data as { redirectTo?: string })?.redirectTo
-        if (redirectTo && typeof redirectTo === 'string') {
-          router.push(redirectTo)
-        } else {
-          router.push('/account')
-        }
+        const explicitNext = safeRedirectTarget(searchParams.get('next'))
+        router.push(explicitNext ?? safeRedirectTarget(typeof redirectTo === 'string' ? redirectTo : null) ?? '/account')
       } catch (err) {
         const status = (err as { status?: number })?.status
         let msg: string
@@ -333,12 +336,11 @@ export function CustomerAuthForm({ mode }: { mode: AuthMode }) {
         return
       }
 
+      markPendingGuestCartMerge()
+      emitCartAuthChanged()
       const redirectTo = (data as { redirectTo?: string })?.redirectTo
-      if (redirectTo && typeof redirectTo === 'string') {
-        router.push(redirectTo)
-      } else {
-        router.push('/account')
-      }
+      const explicitNext = safeRedirectTarget(searchParams.get('next'))
+      router.push(explicitNext ?? safeRedirectTarget(typeof redirectTo === 'string' ? redirectTo : null) ?? '/account')
     } catch (authError) {
       setError(authError instanceof Error ? authError.message : 'Unable to authenticate.')
     } finally {
@@ -487,7 +489,8 @@ export function CustomerAuthForm({ mode }: { mode: AuthMode }) {
 
       const redirectTo = (data as { redirectTo?: string })?.redirectTo
       if (redirectTo && typeof redirectTo === 'string') {
-        router.push(redirectTo)
+        const explicitNext = safeRedirectTarget(searchParams.get('next'))
+        router.push(explicitNext ?? safeRedirectTarget(redirectTo) ?? '/account')
       } else {
         setOtpStep('register')
         setName('')
@@ -545,13 +548,12 @@ export function CustomerAuthForm({ mode }: { mode: AuthMode }) {
         throw new Error((data as { message?: string })?.message || 'Unable to create account.')
       }
 
+      markPendingGuestCartMerge()
+      emitCartAuthChanged()
       const redirectTo = (data as { redirectTo?: string })?.redirectTo
-      if (redirectTo && typeof redirectTo === 'string') {
-        router.push(redirectTo)
-      } else {
-        router.push('/account')
-      }
-      toast.success('You’re signed in.')
+      const explicitNext = safeRedirectTarget(searchParams.get('next'))
+      router.push(explicitNext ?? safeRedirectTarget(typeof redirectTo === 'string' ? redirectTo : null) ?? '/account')
+      toast.success('Youâ€™re signed in.')
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to create account.'
       if (msg.includes('already exists')) {
@@ -845,7 +847,7 @@ export function CustomerAuthForm({ mode }: { mode: AuthMode }) {
                         setPassword(event.target.value)
                         clearFieldError('password')
                       }}
-                      placeholder="••••••••"
+                      placeholder="â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢"
                       className={cn(
                         inputClass('password'),
                         'pr-12',
@@ -909,7 +911,7 @@ export function CustomerAuthForm({ mode }: { mode: AuthMode }) {
                                   : 'border-border text-muted-foreground',
                               )}
                             >
-                              {met ? '✓' : '○'}
+                              {met ? 'âœ“' : 'â—‹'}
                             </span>
                             <span
                               className={cn(
@@ -950,7 +952,7 @@ export function CustomerAuthForm({ mode }: { mode: AuthMode }) {
                         setConfirmPassword(event.target.value)
                         clearFieldError('confirmPassword')
                       }}
-                      placeholder="••••••••"
+                      placeholder="â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢"
                       className={cn(
                         inputClass('confirmPassword'),
                         'pr-12',
@@ -1028,7 +1030,7 @@ export function CustomerAuthForm({ mode }: { mode: AuthMode }) {
                         setPassword(event.target.value)
                         clearFieldError('password')
                       }}
-                      placeholder="••••••••"
+                      placeholder="â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢"
                       className={cn(
                         inputClass('password'),
                         'pr-12',
@@ -1106,7 +1108,7 @@ export function CustomerAuthForm({ mode }: { mode: AuthMode }) {
                     'transition-all active:scale-[0.98]',
                   )}
                 >
-                  {submitting ? 'Sending…' : 'Send OTP'}
+                  {submitting ? 'Sendingâ€¦' : 'Send OTP'}
                 </button>
 
                 <p className="mt-3 text-sm text-foreground">
@@ -1163,7 +1165,7 @@ export function CustomerAuthForm({ mode }: { mode: AuthMode }) {
                     'transition-all active:scale-[0.98]',
                   )}
                 >
-                  {submitting ? 'Verifying…' : 'Verify OTP'}
+                  {submitting ? 'Verifyingâ€¦' : 'Verify OTP'}
                 </button>
 
                 <button
@@ -1171,7 +1173,7 @@ export function CustomerAuthForm({ mode }: { mode: AuthMode }) {
                   onClick={() => setOtpStep('send')}
                   className="w-full rounded-xl border border-border px-6 py-3 text-sm font-medium text-muted-foreground hover:bg-cream transition-colors"
                 >
-                  ← Use a different email address
+                  â† Use a different email address
                 </button>
 
                 <button
@@ -1285,7 +1287,7 @@ export function CustomerAuthForm({ mode }: { mode: AuthMode }) {
                         setPassword(event.target.value)
                         clearFieldError('password')
                       }}
-                      placeholder="••••••••"
+                      placeholder="â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢"
                       className={cn(
                         inputClass('password'),
                         'pr-12',
@@ -1327,7 +1329,7 @@ export function CustomerAuthForm({ mode }: { mode: AuthMode }) {
                         setConfirmPassword(event.target.value)
                         clearFieldError('confirmPassword')
                       }}
-                      placeholder="••••••••"
+                      placeholder="â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢"
                       className={cn(
                         inputClass('confirmPassword'),
                         'pr-12',
@@ -1367,7 +1369,7 @@ export function CustomerAuthForm({ mode }: { mode: AuthMode }) {
                   onClick={() => setOtpStep('send')}
                   className="w-full rounded-xl border border-border px-6 py-3 text-sm font-medium text-muted-foreground hover:bg-cream transition-colors"
                 >
-                  ← Use a different email address
+                  â† Use a different email address
                 </button>
               </form>
             )}
@@ -1403,7 +1405,7 @@ export function CustomerAuthForm({ mode }: { mode: AuthMode }) {
                 <circle cx="12" cy="12" r="10" />
                 <path d="M12 6v6M12 18v6" />
               </svg>
-              Signing in…
+              Signing inâ€¦
             </>
           ) : googleError ? (
             <>
@@ -1451,14 +1453,14 @@ export function CustomerAuthForm({ mode }: { mode: AuthMode }) {
           {isRegister ? (
             <Link
               className="font-medium text-primary underline-offset-4 hover:underline"
-              href="/account/login"
+              href={safeRedirectTarget(searchParams.get("next")) ? `/account/login?next=${encodeURIComponent(safeRedirectTarget(searchParams.get("next"))!)}` : "/account/login"}
             >
               Sign in
             </Link>
           ) : (
             <Link
               className="font-medium text-primary underline-offset-4 hover:underline"
-              href="/account/register"
+              href={safeRedirectTarget(searchParams.get("next")) ? `/account/register?next=${encodeURIComponent(safeRedirectTarget(searchParams.get("next"))!)}` : "/account/register"}
             >
               Create an account
             </Link>

@@ -8,13 +8,13 @@ import { jwtVerify } from 'jose'
  * The admin login endpoint sets an httpOnly `admin-token` cookie on the
  * response. The browser stores this cookie (the login page sends
  * credentials: 'include' so Set-Cookie is honoured), and it is sent on
- * subsequent same-origin requests. This middleware reads that cookie and
+ * subsequent same-origin requests. This proxy reads that cookie and
  * validates it before allowing access to /admin or any nested admin route.
  *
  * /admin/login remains publicly accessible.
  * All other /admin routes require a valid, server-verified admin session.
  */
-export async function middleware(request: NextRequest) {
+export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl
 
   // Admin login is public.

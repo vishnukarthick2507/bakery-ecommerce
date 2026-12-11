@@ -23,6 +23,10 @@ import {
   resetPassword,
   updateProfile,
   changePassword,
+  getCustomerAddresses,
+  createCustomerAddress,
+  updateCustomerAddress,
+  deleteCustomerAddress,
 } from "../controllers/customerAuthController.js";
 import { authenticateCustomer, authenticateAdmin } from "../middleware/auth.js";
 import {
@@ -145,6 +149,12 @@ router.post("/reset-password", resetPasswordLimiter, resetPassword);
 
 // Customer profile update
 router.patch("/profile", authenticateCustomer, updateProfile);
+
+// Saved customer addresses
+router.get("/addresses", authenticateCustomer, getCustomerAddresses);
+router.post("/addresses", authenticateCustomer, createCustomerAddress);
+router.patch("/addresses/:addressId", authenticateCustomer, updateCustomerAddress);
+router.delete("/addresses/:addressId", authenticateCustomer, deleteCustomerAddress);
 
 // Customer password change
 router.post(

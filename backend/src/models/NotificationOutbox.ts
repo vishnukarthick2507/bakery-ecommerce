@@ -114,6 +114,9 @@ const notificationOutboxSchema = new Schema(
     providerAcceptedAt: {
       type: Date,
     },
+    deliveryAttemptedAt: {
+      type: Date,
+    },
     reconciliationCode: {
       type: String,
       trim: true,

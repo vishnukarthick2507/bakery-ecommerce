@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, installBrowserNetworkIsolation } from './fixtures';
 
 test.describe('Cinematic Intro', () => {
   const intro = (page: import('@playwright/test').Page) => page.getByRole('dialog', { name: 'Bluebell Bakehouse introduction' });
@@ -45,12 +45,17 @@ test.describe('Cinematic Intro', () => {
   });
 
   test('reduced motion bypasses the animation and shows the homepage', async ({ browser }) => {
-    const context = await browser.newContext({ reducedMotion: 'reduce' });
+    const context = await browser.newContext({ reducedMotion: 'reduce', serviceWorkers: 'block' });
+    const assertIsolated = await installBrowserNetworkIsolation(context);
     const page = await context.newPage();
-    await page.goto('/');
-    await expect(intro(page)).toBeHidden();
-    await expect(page.locator('.homepage-under-intro--ready')).toBeVisible();
-    await context.close();
+    try {
+      await page.goto('/');
+      await expect(intro(page)).toBeHidden();
+      await expect(page.locator('.homepage-under-intro--ready')).toBeVisible();
+      await assertIsolated();
+    } finally {
+      await context.close();
+    }
   });
 
   test('intro is not rendered on internal routes', async ({ page }) => {
@@ -128,6 +133,59 @@ test.describe('Customer Pages Text Visibility', () => {
     await expect(page.locator('h1, h2').first()).toBeVisible();
   });
 });
+
+test.describe('Saved Address Management', () => {
+  test('adds a saved address and displays it in the account UI', async ({ page }) => {
+    let addresses: Array<{
+      id: string
+      label: string
+      addressLine: string
+      city: string
+      pincode: string
+      isDefault: boolean
+    }> = []
+
+    await page.route('**/api/auth/addresses', async (route) => {
+      if (route.request().method() === 'POST') {
+        const body = route.request().postDataJSON() as {
+          label: string
+          addressLine: string
+          city: string
+          pincode: string
+        }
+        const address = {
+          id: '507f1f77bcf86cd799439011',
+          ...body,
+          isDefault: addresses.length === 0,
+        }
+        addresses = [...addresses, address]
+        await route.fulfill({
+          status: 201,
+          contentType: 'application/json',
+          body: JSON.stringify({ address }),
+        })
+        return
+      }
+
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ addresses }),
+      })
+    })
+
+    await page.goto('/account/addresses')
+    await expect(page.getByRole('heading', { name: 'Saved addresses' })).toBeVisible()
+
+    await page.getByLabel('Label').fill('Home')
+    await page.getByLabel('City').fill('Chennai')
+    await page.getByLabel('Address').fill('123 Test Street')
+    await page.getByLabel('Pincode').fill('600044')
+    await page.getByRole('button', { name: 'Save address' }).click()
+
+    await expect(page.getByText('123 Test Street, Chennai - 600044')).toBeVisible()
+  })
+})
 
 test.describe('Admin Dashboard', () => {
   test.beforeEach(async ({ page }) => {

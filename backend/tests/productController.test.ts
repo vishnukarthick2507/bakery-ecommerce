@@ -126,7 +126,7 @@ describe("Product image cleanup — cross-product reference safety", () => {
       expect(deleteAsset).toHaveBeenCalledTimes(1);
       const publicId = extractPublicId(UNIQUE_URL_1);
       expect(publicId).not.toBeNull();
-      expect(deleteAsset).toHaveBeenCalledWith(publicId);
+      expect(deleteAsset).toHaveBeenCalledWith(publicId, { expectedFolder: "sv-bakery/products" });
     });
 
     it("does NOT delete a Cloudinary asset shared by two products", async () => {
@@ -179,7 +179,7 @@ describe("Product image cleanup — cross-product reference safety", () => {
       expect(deleteAsset).toHaveBeenCalledTimes(1);
       const uniquePublicId = extractPublicId(UNIQUE_URL_1);
       expect(uniquePublicId).not.toBeNull();
-      expect(deleteAsset).toHaveBeenCalledWith(uniquePublicId);
+      expect(deleteAsset).toHaveBeenCalledWith(uniquePublicId, { expectedFolder: "sv-bakery/products" });
 
       // Product B still has SHARED_URL.
       const productBAfter = await Product.findById(
@@ -338,6 +338,29 @@ describe("Public product API security", () => {
     expect(product).toHaveProperty("active", false);
   });
 
+  it("public search results exclude internal inventory fields", async () => {
+    await seedProduct({ name: "Searchable Velvet Cake", slug: "searchable-velvet-cake" });
+
+    const res = await request(app).get("/api/products?search=Searchable");
+
+    expect(res.status).toBe(200);
+    expect(Array.isArray(res.body)).toBe(true);
+    expect(res.body.length).toBeGreaterThan(0);
+    expectNoInternalFields(res.body[0]);
+    expect(res.body[0]).toHaveProperty("name", "Searchable Velvet Cake");
+  });
+
+  it("includeInactive=false remains public and sanitized", async () => {
+    await seedProduct({ active: true, slug: "public-flag-false-cake" });
+
+    const res = await request(app).get("/api/products?includeInactive=false");
+
+    expect(res.status).toBe(200);
+    expect(Array.isArray(res.body)).toBe(true);
+    expect(res.body.length).toBeGreaterThan(0);
+    expectNoInternalFields(res.body[0]);
+  });
+
   it("existing admin product operations continue working", async () => {
     const token = await adminToken();
 
@@ -375,4 +398,182 @@ describe("Public product API security", () => {
 
     expect(deleteRes.status).toBe(200);
   });
+
+  describe("Product image URL validation (H-002) and deletion scope (M-001)", () => {
+  it("accepts valid configured-cloud product image URL", async () => {
+    const token = await adminToken();
+    const res = await request(app)
+      .post("/api/products")
+      .set("Authorization", `Bearer ${token}`)
+      .send({
+        name: "Valid Image Cake",
+        slug: "valid-image-cake",
+        description: "Valid image",
+        price: 300,
+        category: "Cakes",
+        stock: 5,
+        preparationTime: 30,
+        images: ["https://res.cloudinary.com/testcloud/image/upload/v123/sv-bakery/products/photo.jpg"],
+      });
+
+    expect(res.status).toBe(201);
+  });
+
+  it("rejects external host, wrong cloud, wrong folder, and malformed URLs", async () => {
+    const token = await adminToken();
+    const badUrls = [
+      "https://example.com/image.jpg",
+      "https://res.cloudinary.com/othercloud/image/upload/v1/sv-bakery/products/photo.jpg",
+      "https://res.cloudinary.com/testcloud/image/upload/v1/sv-bakery/custom-cakes/photo.jpg",
+      "https://res.cloudinary.com/testcloud/image/upload/v1/other-folder/photo.jpg",
+      "not-a-url",
+    ];
+
+    for (const badUrl of badUrls) {
+      const res = await request(app)
+        .post("/api/products")
+        .set("Authorization", `Bearer ${token}`)
+        .send({
+          name: "Bad Image Cake",
+          slug: `bad-image-cake-${Math.random()}`,
+          description: "Bad image",
+          price: 300,
+          category: "Cakes",
+          stock: 5,
+          preparationTime: 30,
+          images: [badUrl],
+        });
+
+      expect(res.status).toBe(400);
+      expect(JSON.stringify(res.body)).toMatch(/Cloudinary product asset URL|Invalid request/i);
+    }
+  });
+
+  it("rejects non-default ports and accepts canonical Cloudinary URLs (CD-002)", async () => {
+    const token = await adminToken();
+    const badUrls = [
+      "https://res.cloudinary.com:8443/testcloud/image/upload/v1/sv-bakery/products/photo.jpg",
+      "https://res.cloudinary.com:4433/testcloud/image/upload/v1/sv-bakery/products/photo.jpg",
+    ];
+
+    for (const badUrl of badUrls) {
+      const res = await request(app)
+        .post("/api/products")
+        .set("Authorization", `Bearer ${token}`)
+        .send({
+          name: "Bad Port Image Cake",
+          slug: `bad-port-cake-${Math.random()}`,
+          description: "Bad port image",
+          price: 300,
+          category: "Cakes",
+          stock: 5,
+          preparationTime: 30,
+          images: [badUrl],
+        });
+
+      expect(res.status, `expected rejection for ${badUrl}`).toBe(400);
+    }
+
+    // Explicit default port is normalized by URL parser and remains canonical/acceptable.
+    const okRes = await request(app)
+      .post("/api/products")
+      .set("Authorization", `Bearer ${token}`)
+      .send({
+        name: "Default Port Image Cake",
+        slug: `default-port-cake-${Math.random()}`,
+        description: "Default port normalized",
+        price: 300,
+        category: "Cakes",
+        stock: 5,
+        preparationTime: 30,
+        images: ["https://res.cloudinary.com:443/testcloud/image/upload/v1/sv-bakery/products/photo.jpg"],
+      });
+    expect(okRes.status).toBe(201);
+  });
+
+  it("rejects encoded dot-segment traversal/path-manipulation variants (CD-001)", async () => {
+    const token = await adminToken();
+    const badUrls = [
+      // encoded single/double dot segments
+      "https://res.cloudinary.com/testcloud/image/upload/v1/sv-bakery/products/%2e/secret.jpg",
+      "https://res.cloudinary.com/testcloud/image/upload/v1/sv-bakery/products/%2E/secret.jpg",
+      "https://res.cloudinary.com/testcloud/image/upload/v1/sv-bakery/products/%2e%2e/secret.jpg",
+      "https://res.cloudinary.com/testcloud/image/upload/v1/sv-bakery/products/%2E%2e/secret.jpg",
+      // mixed encoded/literal dot segments
+      "https://res.cloudinary.com/testcloud/image/upload/v1/sv-bakery/products/.%2e/secret.jpg",
+      "https://res.cloudinary.com/testcloud/image/upload/v1/sv-bakery/products/%2e./secret.jpg",
+      // encoded traversal combined with slash separators / encoded slash
+      "https://res.cloudinary.com/testcloud/image/upload/v1/sv-bakery/products/..%2fsecret.jpg",
+      "https://res.cloudinary.com/testcloud/image/upload/v1/sv-bakery/products/%2e%2e%2fsecret.jpg",
+      "https://res.cloudinary.com/testcloud/image/upload/v1/sv-bakery/products/%2e%2e%2f..%2fsecret.jpg",
+      // double-encoded dot segments
+      "https://res.cloudinary.com/testcloud/image/upload/v1/sv-bakery/products/%252e/secret.jpg",
+      "https://res.cloudinary.com/testcloud/image/upload/v1/sv-bakery/products/%252e%252e/secret.jpg",
+      // triple/quadruple/deeply nested encoded dot segments (must fail closed)
+      "https://res.cloudinary.com/testcloud/image/upload/v1/sv-bakery/products/%25252e/secret.jpg",
+      "https://res.cloudinary.com/testcloud/image/upload/v1/sv-bakery/products/%25252e%25252e/secret.jpg",
+      "https://res.cloudinary.com/testcloud/image/upload/v1/sv-bakery/products/%2525252e%2525252e/secret.jpg",
+      "https://res.cloudinary.com/testcloud/image/upload/v1/sv-bakery/products/%252525252e%252525252e/secret.jpg",
+      // malformed percent-encoding
+      "https://res.cloudinary.com/testcloud/image/upload/v1/sv-bakery/products/%2/secret.jpg",
+      "https://res.cloudinary.com/testcloud/image/upload/v1/sv-bakery/products/%zz/secret.jpg",
+    ];
+
+    for (const badUrl of badUrls) {
+      const res = await request(app)
+        .post("/api/products")
+        .set("Authorization", `Bearer ${token}`)
+        .send({
+          name: "Bad Traversal Image Cake",
+          slug: `bad-traversal-cake-${Math.random()}`,
+          description: "Bad traversal image",
+          price: 300,
+          category: "Cakes",
+          stock: 5,
+          preparationTime: 30,
+          images: [badUrl],
+        });
+
+      expect(res.status, `expected rejection for ${badUrl}`).toBe(400);
+      expect(JSON.stringify(res.body)).toMatch(/Cloudinary product asset URL|Invalid request/i);
+    }
+  });
+
+  it("does not delete assets outside the permitted product folder", async () => {
+    const token = await adminToken();
+
+    // Seed a product directly with an out-of-scope Cloudinary URL to simulate legacy/bad data.
+    const seeded = await Product.create({
+      name: "Legacy Bad URL",
+      slug: "legacy-bad-url",
+      description: "Legacy",
+      price: 100,
+      category: "Cakes",
+      stock: 1,
+      preparationTime: 10,
+      images: ["https://res.cloudinary.com/testcloud/image/upload/v1/sv-bakery/custom-cakes/foreign.jpg"],
+      active: true,
+      availability: "AVAILABLE",
+    });
+
+    vi.mocked(deleteAsset).mockClear();
+
+    const res = await request(app)
+      .patch(`/api/products/${seeded._id.toString()}`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ images: [] });
+
+    expect(res.status).toBe(200);
+    expect(deleteAsset).not.toHaveBeenCalled();
+  });
+
+  it("keeps UAT safe mode deletion suppression behavior (service-level)", async () => {
+    process.env.UAT_SAFE_MODE = "true";
+    process.env.MONGODB_URI = "mongodb://127.0.0.1:27018/bluebell_whatsapp_uat";
+    const real = await vi.importActual<typeof import("../src/services/cloudinary.js")>("../src/services/cloudinary.js");
+    const result = await real.deleteAsset("sv-bakery/products/some-image", { expectedFolder: "sv-bakery/products" });
+    expect(result).toEqual({ result: "suppressed_uat_safe_mode", deleted: false });
+    delete process.env.UAT_SAFE_MODE;
+  });
+});
 });

@@ -146,5 +146,25 @@ describe("Customer Cloudinary Upload Signature", () => {
       expect(response.body.signature.timestamp).toBeGreaterThanOrEqual(before);
       expect(response.body.signature.timestamp).toBeLessThanOrEqual(after);
     });
+
+    it("rate limits customer signature requests and returns retry information", async () => {
+      const customer = await User.findOne({ phone: "9840916058" });
+      const token = makeCustomerToken(customer!._id.toString());
+      let lastStatus = 200;
+      let lastBody: any = null;
+
+      for (let i = 0; i < 30; i++) {
+        const response = await request(app)
+          .post("/api/customer/uploads/signature")
+          .set("Cookie", `customer-token=${token}`);
+        lastStatus = response.status;
+        lastBody = response.body;
+        if (response.status === 429) break;
+      }
+
+      expect(lastStatus).toBe(429);
+      expect(lastBody.message).toMatch(/too many upload signature requests/i);
+      expect(lastBody.retryAfterSeconds).toBeGreaterThan(0);
+    });
   });
 });

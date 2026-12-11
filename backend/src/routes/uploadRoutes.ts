@@ -2,6 +2,7 @@ import { Router } from "express";
 
 import { getUploadSignatureController } from "../controllers/uploadController.js";
 import { authenticateAdmin } from "../middleware/auth.js";
+import { adminUploadSignatureLimiter } from "../middleware/rateLimit.js";
 
 const router: Router = Router();
 
@@ -9,6 +10,7 @@ const router: Router = Router();
 router.post(
   "/signature",
   authenticateAdmin,
+  adminUploadSignatureLimiter,
   getUploadSignatureController,
 );
 
