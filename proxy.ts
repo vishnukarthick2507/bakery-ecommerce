@@ -56,18 +56,9 @@ export async function proxy(request: NextRequest) {
 
         return null
       } catch {
-        // If Next.js is prefetching in the background and backend had a network hiccup,
-        // do not redirect the user during prefetch.
-        const isPrefetch =
-          request.headers.get('Purpose') === 'prefetch' ||
-          request.headers.get('Sec-Purpose') === 'prefetch' ||
-          request.headers.get('Next-Router-Prefetch') === '1'
-
-        if (!isPrefetch) {
-          return NextResponse.redirect(new URL('/admin/login', request.url))
-        }
-
-        return null
+        // Fail closed when authoritative session verification is unavailable.
+        // Admin prefetch requests must not bypass backend verification.
+        return NextResponse.redirect(new URL('/admin/login', request.url))
       }
     }
 

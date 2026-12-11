@@ -46,7 +46,7 @@ describe('admin route proxy session verification', () => {
     const response = await proxy(new NextRequest('http://localhost/admin/login'))
 
     expect(response?.headers.get('x-middleware-next')).toBe('1')
-    expect(fetchMock).not.toHaveBeenCalled()
+    expect(fetchMock).toHaveBeenCalledTimes(0)
   })
 
   it('redirects protected admin routes when the session cookie is missing', async () => {
@@ -57,7 +57,7 @@ describe('admin route proxy session verification', () => {
 
     expect(response?.status).toBe(307)
     expect(response?.headers.get('location')).toBe('http://localhost/admin/login')
-    expect(fetchMock).not.toHaveBeenCalled()
+    expect(fetchMock).toHaveBeenCalledTimes(0)
   })
 
   it('allows a session only after backend verification succeeds', async () => {
