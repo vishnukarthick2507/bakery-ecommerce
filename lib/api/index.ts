@@ -231,6 +231,7 @@ export async function submitCustomCakeRequest(
     }
     response = await fetch('/api/custom-cake-requests', {
       method: 'POST',
+      credentials: 'include',
       headers,
       body: JSON.stringify(input),
     })

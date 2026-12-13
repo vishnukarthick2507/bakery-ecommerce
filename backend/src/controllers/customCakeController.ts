@@ -124,8 +124,31 @@ function normalizePhone(phone: string): string {
   return phone.replace(/\D/g, "").slice(-10);
 }
 
-function isRequestOwnedByCustomer(requestPhone: string, customerPhone: string): boolean {
-  return normalizePhone(requestPhone) !== "" && normalizePhone(requestPhone) === normalizePhone(customerPhone);
+function hasAccountLink(request: { userId?: unknown }): boolean {
+  return request.userId !== null && request.userId !== undefined;
+}
+
+/**
+ * Ownership check for a single custom cake request.
+ *
+ * An account-linked request belongs to the linked account only. A matching
+ * phone number never grants access to it, because a phone number is not a
+ * verified identity and two accounts can share the same phone number.
+ *
+ * Legacy guest requests carry no account link, so phone matching remains the
+ * access rule for them.
+ */
+function isRequestOwnedByCustomer(
+  request: { userId?: unknown; phone: string },
+  customer: { id: string; phone?: string | null },
+): boolean {
+  if (hasAccountLink(request)) {
+    return String(request.userId) === customer.id;
+  }
+
+  const requestPhone = normalizePhone(request.phone);
+  const customerPhone = normalizePhone(customer.phone || "");
+  return requestPhone !== "" && requestPhone === customerPhone;
 }
 
 function generateReferenceNumber(): string {
@@ -209,10 +232,15 @@ function logCustomCakeAbuseEvent(event: string, meta: Record<string, unknown>) {
 */
 
 export const createCustomCakeRequest = async (
-  req: Request,
+  req: AuthRequest,
   res: Response,
 ): Promise<void> => {
   try {
+    // Optional customer auth: link the request to the signed-in account so
+    // later reads and proposal responses can use account ownership. Guests
+    // stay anonymous (no userId). The schema strips unknown body keys, so a
+    // client cannot set userId through the payload.
+    const customerId = req.customer?.id;
     const parsed = customCakeRequestSchema.safeParse(req.body);
 
     if (!parsed.success) {
@@ -252,6 +280,7 @@ export const createCustomCakeRequest = async (
         try {
           request = await CustomCakeRequest.create({
             ...requestData,
+            ...(customerId ? { userId: customerId } : {}),
             referenceNumber: generateReferenceNumber(),
           });
           break;
@@ -498,7 +527,8 @@ export const createCustomCakeRequest = async (
 | GET MY CUSTOM CAKE REQUESTS (CUSTOMER ONLY)
 |--------------------------------------------------------------------------
 | GET /api/custom-cake-requests/my
-| Returns requests belonging to the authenticated customer (matched by phone).
+| Returns requests owned by the authenticated account, plus legacy guest
+| requests that match the account phone and carry no account link.
 |--------------------------------------------------------------------------
 */
 export const getMyCustomCakeRequests = async (
@@ -511,15 +541,25 @@ export const getMyCustomCakeRequests = async (
       return;
     }
 
-    const phone = normalizePhone(req.customer.phone || "");
-    if (!phone) {
-      res.status(400).json({ message: "Customer phone number is required" });
-      return;
+    const rawPhone = (req.customer.phone || "").trim();
+    const phone = normalizePhone(rawPhone);
+
+    // Account-linked requests are matched by owner id only. Phone matching is
+    // limited to legacy guest requests that have no account link, and it is
+    // wrapped in an explicit "no account link" guard so it can never reach a
+    // request that belongs to another account.
+    const ownershipFilters: Record<string, unknown>[] = [
+      { userId: new mongoose.Types.ObjectId(req.customer.id) },
+    ];
+
+    if (phone) {
+      const phoneValues = [...new Set([phone, rawPhone].filter(Boolean))];
+      ownershipFilters.push({
+        $and: [{ userId: null }, { phone: { $in: phoneValues } }],
+      });
     }
 
-    const requests = await CustomCakeRequest.find({
-      $or: [{ phone }, { phone: req.customer.phone }],
-    })
+    const requests = await CustomCakeRequest.find({ $or: ownershipFilters })
       .sort({ createdAt: -1 })
       .lean();
 
@@ -559,7 +599,7 @@ export const getCustomCakeRequestById = async (
       return;
     }
 
-    if (req.customer && isRequestOwnedByCustomer(request.phone, req.customer.phone || "")) {
+    if (req.customer && isRequestOwnedByCustomer(request, req.customer)) {
       res.status(200).json({ request });
       return;
     }
@@ -864,7 +904,8 @@ export const proposeProposal = async (
 |--------------------------------------------------------------------------
 | PATCH /api/custom-cake-requests/:id/respond
 | Authenticated customer accepts or declines an admin proposal.
-| Only the customer whose phone matches the request can respond.
+| Only the owning account can respond. Legacy guest requests allow the
+| customer whose phone matches.
 */
 export const respondProposal = async (
   req: AuthRequest,
@@ -899,8 +940,10 @@ export const respondProposal = async (
       return;
     }
 
-    // Only the customer whose phone matches the request can respond
-    if (!isRequestOwnedByCustomer(request.phone, req.customer.phone || "")) {
+    // Only the owning account (or, for legacy guest requests, the matching
+    // phone) can respond. A shared phone number is not enough for a request
+    // that is linked to another account.
+    if (!isRequestOwnedByCustomer(request, req.customer)) {
       res.status(403).json({
         message: "You are not authorized to respond to this request",
       });
