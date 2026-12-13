@@ -8,3 +8,7 @@ dist/
 tsconfig.tsbuildinfo
 .vercel
 .env*
+# Generated test and audit artifacts (not source)
+playwright-report/
+test-results/
+backend/audit-staging.json

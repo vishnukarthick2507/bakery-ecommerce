@@ -2,10 +2,9 @@ import crypto from "node:crypto";
 import { beforeAll, beforeEach, afterAll, describe, expect, it } from "vitest";
 import request from "supertest";
 import express from "express";
-import { MongoMemoryServer } from "mongodb-memory-server";
-import mongoose from "mongoose";
 import jwt from "jsonwebtoken";
 import bcrypt from "bcryptjs";
+import mongoose from "mongoose";
 
 process.env.JWT_SECRET = "test-secret-that-is-at-least-32-characters-long";
 
@@ -17,10 +16,9 @@ import orderRoutes from "../src/routes/orderRoutes.js";
 import settingsRoutes from "../src/routes/settingsRoutes.js";
 import {
   clearTestDB,
+  connectTestDB,
   disconnectTestDB,
 } from "./testDatabase.js";
-
-let mongoServer: MongoMemoryServer;
 
 function createTestApp() {
   const app = express();
@@ -134,34 +132,9 @@ const baseOrderBody = {
 };
 
 describe("Settings API", () => {
-  beforeAll(
-    async () => {
-      mongoServer = await MongoMemoryServer.create({
-        instance: {
-          launchTimeout: 60000,
-          args: ["--replSet", "settings-rs"],
-        },
-      });
-      const uri = mongoServer.getUri();
-      await mongoose.connect(uri, { directConnection: true });
-
-      const db = mongoose.connection.db;
-      if (!db) throw new Error("Database connection not established");
-      const adminDb = db.admin();
-      let lastError: unknown;
-      for (let i = 0; i < 10; i++) {
-        try {
-          await adminDb.command({ replSetInitiate: {} });
-          break;
-        } catch (error) {
-          lastError = error;
-          await new Promise((resolve) => setTimeout(resolve, 2000));
-        }
-      }
-      await new Promise((resolve) => setTimeout(resolve, 10000));
-    },
-    120000,
-  );
+  beforeAll(async () => {
+    await connectTestDB();
+  }, 120000);
 
   beforeEach(async () => {
     await clearTestDB();
@@ -173,10 +146,7 @@ describe("Settings API", () => {
   });
 
   afterAll(async () => {
-    await mongoose.disconnect();
-    if (mongoServer) {
-      await mongoServer.stop();
-    }
+    await disconnectTestDB();
   });
 
   describe("GET /api/settings", () => {

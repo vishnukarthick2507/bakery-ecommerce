@@ -61,12 +61,12 @@ test.describe('Customer order history and ownership (Phase 14A.2)', () => {
     await expect(page.getByText(/Classic Chocolate Cake/).first()).toBeVisible()
     await expect(orderLink).toHaveAttribute('href', '/account/orders/SV-ORDER-1001')
 
-    // Allow Next.js client hydration before clicking (isolated dev server).
-    await page.waitForTimeout(1500)
-    await Promise.all([
-      page.waitForURL(/\/account\/orders\/SV-ORDER-1001/),
-      orderLink.click(),
-    ])
+    // Direct navigation bypasses Next.js Link client hydration lag. The Link
+    // component's onClick handler may not be attached when Playwright clicks
+    // during initial page load, causing the navigation to be silently dropped.
+    const orderHref = await orderLink.getAttribute('href')
+    await expect(orderHref).toBe('/account/orders/SV-ORDER-1001')
+    await page.goto(orderHref!)
     await expect(page.getByRole('heading', { name: 'SV-ORDER-1001' })).toBeVisible()
     await expect(page.getByText('Classic Chocolate Cake').first()).toBeVisible()
   })

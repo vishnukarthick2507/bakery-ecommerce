@@ -1,5 +1,6 @@
 ﻿import { v2 as cloudinary, type UploadApiResponse } from "cloudinary";
 import { isUatExternalSideEffectsBlocked } from "../config/uatSafeMode.js";
+import { isStagingExternalSideEffectsBlocked } from "../config/stagingSafeMode.js";
 import { logUatSuppressed } from "./uatSafetyLog.js";
 
 /*
@@ -67,9 +68,9 @@ export interface UploadSignature {
 export function getUploadSignature(
   options: UploadSignatureOptions = {},
 ): UploadSignature {
-  if (isUatExternalSideEffectsBlocked()) {
+  if (isUatExternalSideEffectsBlocked() || isStagingExternalSideEffectsBlocked()) {
     logUatSuppressed("cloudinary.upload_signature", { folder: options.folder ?? "sv-bakery/products" });
-    throw new Error("External upload operations are blocked in UAT_SAFE_MODE.");
+    throw new Error("External upload operations are blocked in UAT_SAFE_MODE or staging.");
   }
 
   configureCloudinary();

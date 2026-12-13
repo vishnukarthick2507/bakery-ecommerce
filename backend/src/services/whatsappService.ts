@@ -13,6 +13,7 @@
 */
 
 import { isUatExternalSideEffectsBlocked } from "../config/uatSafeMode.js";
+import { isStagingExternalSideEffectsBlocked } from "../config/stagingSafeMode.js";
 import { logUatSuppressed } from "./uatSafetyLog.js";
 import { validateTemplateForSend } from "./whatsappTemplateRegistry.js";
 
@@ -124,7 +125,7 @@ export interface SendWhatsAppTemplateResult {
 export async function sendWhatsAppTemplate(
   input: SendTemplateInput,
 ): Promise<SendWhatsAppTemplateResult> {
-  if (isUatExternalSideEffectsBlocked()) {
+  if (isUatExternalSideEffectsBlocked() || isStagingExternalSideEffectsBlocked()) {
     logUatSuppressed("whatsapp.send_template", { templateName: input.templateName });
     return { accepted: false };
   }

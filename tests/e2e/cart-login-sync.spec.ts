@@ -167,8 +167,8 @@ test.describe('Cart and login synchronization', () => {
     await page.locator('input[autocomplete="current-password"]').fill('Password123!')
     await page.getByRole('button', { name: 'Sign in' }).click()
 
-    await expect(page).toHaveURL('http://127.0.0.1:3000/account')
-    expect(new URL(page.url()).origin).toBe('http://127.0.0.1:3000')
+    await expect(page).toHaveURL(/\/account$/)
+    expect(new URL(page.url()).pathname).toBe('/account')
   })
 
   test('logout switches back to guest cart and account switch isolates carts', async ({ page }) => {

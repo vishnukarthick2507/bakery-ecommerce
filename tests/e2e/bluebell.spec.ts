@@ -60,7 +60,7 @@ test.describe('Cinematic Intro', () => {
 
   test('intro is not rendered on internal routes', async ({ page }) => {
     for (const route of ['/admin/login', '/checkout', '/cart', '/account/login']) {
-      await page.goto(route);
+      await page.goto(route, { waitUntil: 'domcontentloaded' });
       await expect(intro(page)).toHaveCount(0);
     }
   });
@@ -110,7 +110,7 @@ test.describe('Customer Pages Text Visibility', () => {
       route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([]) }),
     );
     await page.goto('/cart');
-    await expect(page.locator('h1, h2').first()).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Your cart is empty' })).toBeVisible();
   });
 
   test('checkout page text visible', async ({ page }) => {

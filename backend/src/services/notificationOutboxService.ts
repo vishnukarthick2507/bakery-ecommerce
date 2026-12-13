@@ -34,6 +34,7 @@ import { sendCustomerOrderEmailOnce, sendOtpEmail, emitEmailSuppressionDiagnosti
 import { decryptOtpEmailPayload, decryptRegistrationEmailPayload } from "./otpEmailEnvelope.js";
 import { logger } from "../lib/logger.js";
 import { isUatExternalSideEffectsBlocked } from "../config/uatSafeMode.js";
+import { isStagingExternalSideEffectsBlocked } from "../config/stagingSafeMode.js";
 import { logUatSuppressed } from "./uatSafetyLog.js";
 import { isExternalEmailDeliveryBlocked } from "../config/emailDeliverySafety.js";
 
@@ -502,13 +503,20 @@ export async function processJob(job: OutboxJob): Promise<void> {
     return;
   }
 
-  // --- UAT_SAFE_MODE: block all external notification delivery centrally ---
-  if (isUatExternalSideEffectsBlocked() && (job.channel === "WHATSAPP" || job.channel === "EMAIL")) {
-    logUatSuppressed(`notification_outbox.${job.channel.toLowerCase()}`, {
-      eventType: job.eventType,
-      jobId: job._id,
-    });
-    const released = await releaseSuppressedJob(
+  // --- Staging/UAT safe-mode: block all external notification delivery centrally ---
+  if (
+    isUatExternalSideEffectsBlocked() ||
+    isStagingExternalSideEffectsBlocked()
+  ) {
+    if (
+      job.channel === "WHATSAPP" ||
+      job.channel === "EMAIL"
+    ) {
+      logUatSuppressed(`notification_outbox.${job.channel.toLowerCase()}`, {
+        eventType: job.eventType,
+        jobId: job._id,
+      });
+      const released = await releaseSuppressedJob(
       job._id,
       workerId,
       `Suppressed in UAT_SAFE_MODE: external ${job.channel} delivery blocked (not sent, retry not consumed).`,
@@ -518,6 +526,7 @@ export async function processJob(job: OutboxJob): Promise<void> {
     }
     return;
   }
+}
 
   // --- WhatsApp consent/config/template enforcement (Phase A) ---
   if (job.channel === "WHATSAPP") {

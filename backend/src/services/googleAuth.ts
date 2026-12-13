@@ -1,5 +1,6 @@
 import { OAuth2Client } from "google-auth-library";
 import { isUatExternalSideEffectsBlocked } from "../config/uatSafeMode.js";
+import { isStagingExternalSideEffectsBlocked } from "../config/stagingSafeMode.js";
 import { logUatSuppressed } from "./uatSafetyLog.js";
 
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID;
@@ -8,9 +9,9 @@ const GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET;
 let client: OAuth2Client | null = null;
 
 function getGoogleClient(): OAuth2Client {
-  if (isUatExternalSideEffectsBlocked()) {
+  if (isUatExternalSideEffectsBlocked() || isStagingExternalSideEffectsBlocked()) {
     logUatSuppressed("google_oauth.client_access");
-    throw new Error("Google OAuth is blocked in UAT_SAFE_MODE.");
+    throw new Error("Google OAuth is blocked in UAT_SAFE_MODE or staging.");
   }
   if (!client) {
     if (!GOOGLE_CLIENT_ID || !GOOGLE_CLIENT_ID.trim()) {
@@ -37,9 +38,9 @@ export async function verifyGoogleIdToken(
   name: string;
   picture?: string;
 }> {
-  if (isUatExternalSideEffectsBlocked()) {
+  if (isUatExternalSideEffectsBlocked() || isStagingExternalSideEffectsBlocked()) {
     logUatSuppressed("google_oauth.verify_id_token");
-    throw new Error("Google OAuth is blocked in UAT_SAFE_MODE.");
+    throw new Error("Google OAuth is blocked in UAT_SAFE_MODE or staging.");
   }
 
   const oauth2Client = getGoogleClient();

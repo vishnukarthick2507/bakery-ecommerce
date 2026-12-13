@@ -1,6 +1,7 @@
 import { OTP_EXPIRY_MINUTES } from "./otpService.js";
 import { z } from "zod";
 import { isUatExternalSideEffectsBlocked } from "../config/uatSafeMode.js";
+import { isStagingExternalSideEffectsBlocked } from "../config/stagingSafeMode.js";
 import { logUatSuppressed } from "./uatSafetyLog.js";
 import { isExternalEmailDeliveryBlocked } from "../config/emailDeliverySafety.js";
 
@@ -228,7 +229,7 @@ export async function sendOtpEmail(
   otp: string,
   purpose: "LOGIN" | "REGISTER" | "AUTH" | "GUEST_CHECKOUT" | "PASSWORD_RESET" = "LOGIN",
 ): Promise<EmailDeliveryResult> {
-  if (isUatExternalSideEffectsBlocked()) {
+  if (isUatExternalSideEffectsBlocked() || isStagingExternalSideEffectsBlocked()) {
     logUatSuppressed("email.otp", { purpose });
     // Suppressed (not delivered to provider). Return non-success so callers do not
     // treat as successful external delivery; UAT-aware callers may proceed safely.
@@ -658,7 +659,7 @@ const CUSTOMER_ORDER_EMAIL_DEDUPE_MS = 15 * 60 * 1000;
 export async function sendCustomerOrderEmailOnce(
   input: CustomerOrderEmailInput,
 ): Promise<boolean> {
-  if (isUatExternalSideEffectsBlocked()) {
+  if (isUatExternalSideEffectsBlocked() || isStagingExternalSideEffectsBlocked()) {
     logUatSuppressed("email.customer_order", { event: input.event });
     return false;
   }
@@ -722,7 +723,7 @@ export async function sendRescheduleExpiryAlert(input: {
   proposedSlot: Date;
   expiresAt: Date;
 }): Promise<boolean> {
-  if (isUatExternalSideEffectsBlocked()) {
+  if (isUatExternalSideEffectsBlocked() || isStagingExternalSideEffectsBlocked()) {
     logUatSuppressed("email.reschedule_expiry_alert");
     return false;
   }

@@ -4,13 +4,17 @@ import {
   getUatSafeModeStartupErrorMessage,
   isUatSafeModeEnabled,
 } from "./uatSafeMode.js";
+import {
+  assertStagingSafeModeMongoTarget,
+  isStagingSafeModeEnabled,
+} from "./stagingSafeMode.js";
 import { logger } from "../lib/logger.js";
 
 /**
  * Connect to MongoDB. Normal mode degrades safely (no process.exit) so the
  * HTTP server can stay up and /health can report disconnected state.
- * In UAT_SAFE_MODE, target validation/connection safety is enforced and
- * failures throw a redacted-safe error for the caller to handle.
+ * In UAT_SAFE_MODE or STAGING_SAFE_MODE, target validation/connection safety
+ * is enforced and failures throw a redacted-safe error for the caller to handle.
  */
 export async function connectDB(): Promise<boolean> {
   try {
@@ -18,6 +22,10 @@ export async function connectDB(): Promise<boolean> {
 
     if (isUatSafeModeEnabled()) {
       assertUatSafeModeMongoTarget(mongoURI);
+    }
+
+    if (isStagingSafeModeEnabled()) {
+      assertStagingSafeModeMongoTarget(mongoURI);
     }
 
     if (!mongoURI) {
@@ -33,7 +41,7 @@ export async function connectDB(): Promise<boolean> {
     logger.info("MongoDB connected successfully");
     return true;
   } catch (error) {
-    if (isUatSafeModeEnabled()) {
+    if (isUatSafeModeEnabled() || isStagingSafeModeEnabled()) {
       throw new Error(getUatSafeModeStartupErrorMessage(error));
     }
 
