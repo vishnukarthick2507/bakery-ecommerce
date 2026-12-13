@@ -8,6 +8,7 @@ import type { IOrder, IOrderItem, IRescheduleProposal } from "../models/Order.js
 import { Product } from "../models/Product.js";
 import { Settings } from "../models/Settings.js";
 import type { AuthRequest } from "../middleware/auth.js";
+import { searchTermSchema, toSearchPattern } from "../lib/regex.js";
 import {
   InventoryUnavailableError,
   reserveInventory,
@@ -937,7 +938,7 @@ export const cancelCustomerOrder = async (
 const orderQuerySchema = z.object({
   page: z.string().optional(),
   limit: z.string().optional(),
-  search: z.string().optional(),
+  search: searchTermSchema.optional(),
   paymentMethod: z
     .enum(["COD", "ONLINE", "PAY_AT_STORE"])
     .optional(),
@@ -987,12 +988,13 @@ export const getAllOrders = async (
 
     const filter: Record<string, unknown> = {};
 
-    if (search) {
-      const searchTerm = search.trim();
+    // Literal, escaped substring search. Empty input adds no filter.
+    const searchPattern = toSearchPattern(search);
+    if (searchPattern) {
       filter.$or = [
-        { orderNumber: { $regex: searchTerm, $options: "i" } },
-        { customerName: { $regex: searchTerm, $options: "i" } },
-        { phone: { $regex: searchTerm, $options: "i" } },
+        { orderNumber: { $regex: searchPattern, $options: "i" } },
+        { customerName: { $regex: searchPattern, $options: "i" } },
+        { phone: { $regex: searchPattern, $options: "i" } },
       ];
     }
 

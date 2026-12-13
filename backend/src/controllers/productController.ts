@@ -15,6 +15,7 @@ import {
   recordInventoryMovement,
 } from "../services/inventory.js";
 import type { AuthRequest } from "../middleware/auth.js";
+import { searchTermSchema, toSearchPattern } from "../lib/regex.js";
 
 const productSchema = z.object({
   name: z.string().trim().min(1),
@@ -94,7 +95,7 @@ const productPaginationSchema = z
     page: z.string().optional(),
     limit: z.string().optional(),
     includeInactive: z.string().optional(),
-    search: z.string().optional(),
+    search: searchTermSchema.optional(),
   })
   .refine(
     (data) => {
@@ -138,12 +139,13 @@ export const getProducts = async (
     const filter: Record<string, unknown> =
       includeInactive === "true" ? {} : { active: true };
 
-    if (search) {
-      const searchTerm = search.trim();
+    // Literal, escaped substring search. Empty input adds no filter.
+    const searchPattern = toSearchPattern(search);
+    if (searchPattern) {
       filter.$or = [
-        { name: { $regex: searchTerm, $options: "i" } },
-        { slug: { $regex: searchTerm, $options: "i" } },
-        { category: { $regex: searchTerm, $options: "i" } },
+        { name: { $regex: searchPattern, $options: "i" } },
+        { slug: { $regex: searchPattern, $options: "i" } },
+        { category: { $regex: searchPattern, $options: "i" } },
       ];
     }
 

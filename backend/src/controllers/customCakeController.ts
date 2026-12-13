@@ -17,6 +17,7 @@ import {
   getConfiguredCloudName,
   isAllowedCloudinaryAssetUrl,
 } from "../services/cloudinary.js";
+import { searchTermSchema, toSearchPattern } from "../lib/regex.js";
 
 const customCakeRequestSchema = z.object({
   name: z.string().trim().min(2).max(100),
@@ -620,7 +621,7 @@ const customCakePaginationSchema = z
   .object({
     page: z.string().optional(),
     limit: z.string().optional(),
-    search: z.string().optional(),
+    search: searchTermSchema.optional(),
   })
   .refine(
     (data) => {
@@ -659,15 +660,16 @@ export const getAllCustomCakeRequests = async (
     const limitNum = limit !== undefined ? parseInt(limit, 10) : undefined;
     const hasPagination = pageNum !== undefined && limitNum !== undefined;
 
-    const searchTerm = search?.trim() ?? "";
+    const searchPattern = toSearchPattern(search);
     const filter: Record<string, unknown> = {};
 
-    if (searchTerm) {
+    // Literal, escaped substring search. Empty input adds no filter.
+    if (searchPattern) {
       filter.$or = [
-        { name: { $regex: searchTerm, $options: "i" } },
-        { phone: { $regex: searchTerm, $options: "i" } },
-        { referenceNumber: { $regex: searchTerm, $options: "i" } },
-        { flavour: { $regex: searchTerm, $options: "i" } },
+        { name: { $regex: searchPattern, $options: "i" } },
+        { phone: { $regex: searchPattern, $options: "i" } },
+        { referenceNumber: { $regex: searchPattern, $options: "i" } },
+        { flavour: { $regex: searchPattern, $options: "i" } },
       ];
     }
 

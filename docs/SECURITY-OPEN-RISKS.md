@@ -142,3 +142,81 @@ any code is written.
 ### Status
 
 **OPEN** — documented, not closed. Production readiness is **not** passed.
+
+---
+
+## SEC-010 — User input reached MongoDB `$regex` without escaping or a length limit
+
+| Field | Value |
+|---|---|
+| ID | SEC-010 |
+| Severity | P2 (public product endpoint) / P3 (five admin-only endpoints) |
+| Status | **OPEN** |
+| Introduced by | Search filters that passed the raw query string into `$regex` |
+| Mitigated in | S-1, working tree only — not committed, merged or deployed |
+| Closes with | Release of the S-1 change to the deployed backend |
+
+### Description
+
+Six list endpoints built a MongoDB `$regex` filter directly from a query
+parameter. Nineteen field filters used the raw value. Regex metacharacters
+therefore acted as a pattern:
+
+- A malformed pattern, for example `search=(`, raised a database error that
+  the controller returned as HTTP 500.
+- A costly pattern could make the database backtrack per document while the
+  query scanned the whole collection.
+- `search=.*` acted as a wildcard and returned every row.
+- No endpoint limited the search length, so a very long pattern was accepted.
+
+Only one site was reachable without authentication: the public product list.
+
+### Affected scope (before the fix)
+
+| Site | Endpoint | Auth | Field filters |
+|---|---|---|---|
+| S1 | `GET /api/products` | **Public** | name, slug, category |
+| S2 | `GET /api/orders` | Admin | orderNumber, customerName, phone |
+| S3 | `GET /api/custom-cake-requests` | Admin | name, phone, referenceNumber, flavour |
+| S4 | `GET /api/admin/customers` | Admin | name, email, phone |
+| S5 | `GET /api/admin/whatsapp/messages` | Admin | recipient, eventType, orderNumber, referenceNumber, idempotencyKey |
+| S6 | `GET /api/admin/whatsapp/consents` | Admin | phone |
+
+### Impact
+
+- Availability: an anonymous caller could spend backend and database CPU on
+  the public product search, and could raise repeated 500 errors.
+- Integrity of results: a wildcard search defeated the purpose of the filter.
+- No data leak beyond rows the caller was already allowed to list. Admin sites
+  needed an admin token, and the public site lists public product fields only.
+
+### Current mitigation (implemented in the working tree, not deployed)
+
+1. New helper `backend/src/lib/regex.ts` holds one literal escaper, one shared
+   Zod schema and the 100-character limit.
+2. All 19 filters now escape the term before building the query, so the term
+   matches literally.
+3. Every site validates the term with Zod before any filter is built. A term
+   over 100 characters returns HTTP 400. Nothing is truncated.
+4. Empty and whitespace-only input still means "no filter", so list behaviour
+   is unchanged.
+5. Literal substring search, case-insensitive matching, filters, sorting and
+   pagination are unchanged.
+6. Unit tests cover the helper. Regression tests cover all six sites.
+
+### Residual risk
+
+The deployed backend still runs the old code until this change is released.
+The risk stays OPEN until the change is reviewed, committed and deployed.
+
+### Not changed on purpose
+
+No index was added. No database, Atlas or provider setting was changed. No
+`maxTimeMS` was added. An unanchored case-insensitive `$regex` cannot use a
+normal index, so escaping does not change the query plan. A text index or
+Atlas Search is a separate design decision.
+
+### Status
+
+**OPEN** — fixed in the working tree, pending review, commit and release.
+Production readiness is **not** passed.
