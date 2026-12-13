@@ -1,10 +1,5 @@
-import { Suspense } from 'react'
-import { CustomerAuthForm } from '@/components/customer/auth-form'
+import { PasswordResetRequest } from '@/components/customer/password-reset-request'
 
 export default function ForgotPasswordPage() {
-  return (
-    <Suspense fallback={<div aria-busy="true" />}>
-      <CustomerAuthForm mode="login" />
-    </Suspense>
-  )
+  return <PasswordResetRequest />
 }

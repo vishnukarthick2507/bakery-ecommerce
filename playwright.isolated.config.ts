@@ -50,6 +50,7 @@ const selectedSpecs = [
   'customer-checkout-journey.spec.ts',
   'customer-order-history.spec.ts',
   'custom-cake-form-navigation.spec.ts',
+  'password-reset.spec.ts',
 ]
 
 export default defineConfig({
