@@ -95,7 +95,13 @@ counts.
 | SEC-005 | P1 | `NEXT_PUBLIC_SITE_URL` missing in Vercel Preview | UNVERIFIED |
 | SEC-006 | P1 | Seven open PRs (mostly drafts, overlapping) | OPEN — PR #4 and PR #7 still draft, not merged |
 | SEC-008 | P2 | `archiver`/`exceljs` advisory chain needs a breaking `exceljs` downgrade | NOT FIXED (accepted risk) |
+| SEC-009 | P1 | Legacy custom cake guest requests (no `userId`) are still reachable by phone match, and the app has no phone verification | OPEN — see `docs/SECURITY-OPEN-RISKS.md` |
 | TEST-001 | P2 | Playwright suite showed timing flakes under long runs | Mitigated; not re-verified today |
+
+SEC-009 is recorded in the security risk register at
+`docs/SECURITY-OPEN-RISKS.md`. Commit `f171dd0` protects account-linked
+requests; the phone fallback for legacy rows stays open until S-2b (OTP-based
+ownership verification) is approved and built.
 
 ## 6. Environment and release status
 
