@@ -90,8 +90,21 @@ export async function verifyGoogleIdToken(
   return result;
 }
 
+/**
+ * True when staging blocks Google sign-in, or when STAGING_SAFE_MODE is invalid.
+ * An invalid value must never report Google sign-in as available.
+ */
+function isStagingGoogleBlocked(): boolean {
+  try {
+    return isStagingExternalSideEffectsBlocked();
+  } catch {
+    return true;
+  }
+}
+
 export function isGoogleConfigured(): boolean {
   if (isUatExternalSideEffectsBlocked()) return false;
+  if (isStagingGoogleBlocked()) return false;
   return Boolean(GOOGLE_CLIENT_ID && GOOGLE_CLIENT_ID.trim());
 }
 

@@ -20,6 +20,7 @@ import {
   getRazorpayKeySecret,
 } from "../services/razorpay.js";
 import { isUatExternalSideEffectsBlocked } from "../config/uatSafeMode.js";
+import { isStagingExternalSideEffectsBlocked } from "../config/stagingSafeMode.js";
 import { logUatSuppressed } from "../services/uatSafetyLog.js";
 import { logger } from "../lib/logger.js";
 import { RazorpayWebhookEvent } from "../models/RazorpayWebhookEvent.js";
@@ -441,11 +442,16 @@ export const createPaymentOrder = async (
   res: Response,
 ): Promise<void> => {
   try {
-    if (isUatExternalSideEffectsBlocked()) {
+    if (isUatExternalSideEffectsBlocked() || isStagingExternalSideEffectsBlocked()) {
       logUatSuppressed("razorpay.create_payment_order");
+      if (isStagingExternalSideEffectsBlocked()) console.info("[STAGING_SAFE_MODE] Suppressed external side effect: razorpay.create_payment_order");
       res.status(403).json({
-        message: "Live Razorpay payment operations are blocked in UAT_SAFE_MODE.",
-        code: "UAT_SAFE_MODE_EXTERNAL_BLOCKED",
+        message: isStagingExternalSideEffectsBlocked()
+          ? "Live Razorpay payment operations are blocked in STAGING_SAFE_MODE."
+          : "Live Razorpay payment operations are blocked in UAT_SAFE_MODE.",
+        code: isStagingExternalSideEffectsBlocked()
+          ? "STAGING_SAFE_MODE_EXTERNAL_BLOCKED"
+          : "UAT_SAFE_MODE_EXTERNAL_BLOCKED",
       });
       return;
     }
@@ -578,11 +584,16 @@ export const retryPayment = async (
   res: Response,
 ): Promise<void> => {
   try {
-    if (isUatExternalSideEffectsBlocked()) {
+    if (isUatExternalSideEffectsBlocked() || isStagingExternalSideEffectsBlocked()) {
       logUatSuppressed("razorpay.retry_payment");
+      if (isStagingExternalSideEffectsBlocked()) console.info("[STAGING_SAFE_MODE] Suppressed external side effect: razorpay.retry_payment");
       res.status(403).json({
-        message: "Live Razorpay payment operations are blocked in UAT_SAFE_MODE.",
-        code: "UAT_SAFE_MODE_EXTERNAL_BLOCKED",
+        message: isStagingExternalSideEffectsBlocked()
+          ? "Live Razorpay payment operations are blocked in STAGING_SAFE_MODE."
+          : "Live Razorpay payment operations are blocked in UAT_SAFE_MODE.",
+        code: isStagingExternalSideEffectsBlocked()
+          ? "STAGING_SAFE_MODE_EXTERNAL_BLOCKED"
+          : "UAT_SAFE_MODE_EXTERNAL_BLOCKED",
       });
       return;
     }
@@ -693,11 +704,16 @@ export const verifyPayment = async (
   res: Response,
 ): Promise<void> => {
   try {
-    if (isUatExternalSideEffectsBlocked()) {
+    if (isUatExternalSideEffectsBlocked() || isStagingExternalSideEffectsBlocked()) {
       logUatSuppressed("razorpay.verify_payment");
+      if (isStagingExternalSideEffectsBlocked()) console.info("[STAGING_SAFE_MODE] Suppressed external side effect: razorpay.verify_payment");
       res.status(403).json({
-        message: "Live Razorpay payment verification is blocked in UAT_SAFE_MODE.",
-        code: "UAT_SAFE_MODE_EXTERNAL_BLOCKED",
+        message: isStagingExternalSideEffectsBlocked()
+          ? "Live Razorpay payment verification is blocked in STAGING_SAFE_MODE."
+          : "Live Razorpay payment verification is blocked in UAT_SAFE_MODE.",
+        code: isStagingExternalSideEffectsBlocked()
+          ? "STAGING_SAFE_MODE_EXTERNAL_BLOCKED"
+          : "UAT_SAFE_MODE_EXTERNAL_BLOCKED",
       });
       return;
     }
@@ -1099,11 +1115,16 @@ export const handleWebhook = async (
   req: Request,
   res: Response,
 ): Promise<void> => {
-  if (isUatExternalSideEffectsBlocked()) {
+  if (isUatExternalSideEffectsBlocked() || isStagingExternalSideEffectsBlocked()) {
     logUatSuppressed("razorpay.webhook");
+    if (isStagingExternalSideEffectsBlocked()) console.info("[STAGING_SAFE_MODE] Suppressed external side effect: razorpay.webhook");
     res.status(403).json({
-      message: "Live Razorpay webhook processing is blocked in UAT_SAFE_MODE.",
-      code: "UAT_SAFE_MODE_EXTERNAL_BLOCKED",
+      message: isStagingExternalSideEffectsBlocked()
+          ? "Live Razorpay webhook processing is blocked in STAGING_SAFE_MODE."
+          : "Live Razorpay webhook processing is blocked in UAT_SAFE_MODE.",
+      code: isStagingExternalSideEffectsBlocked()
+        ? "STAGING_SAFE_MODE_EXTERNAL_BLOCKED"
+        : "UAT_SAFE_MODE_EXTERNAL_BLOCKED",
     });
     return;
   }

@@ -243,9 +243,14 @@ export async function deleteAsset(
   publicId: string,
   options: DeleteAssetOptions = {},
 ): Promise<{ result: string; deleted: boolean }> {
-  if (isUatExternalSideEffectsBlocked()) {
+  if (isUatExternalSideEffectsBlocked() || isStagingExternalSideEffectsBlocked()) {
     logUatSuppressed("cloudinary.delete_asset");
-    return { result: "suppressed_uat_safe_mode", deleted: false };
+    return {
+      result: isStagingExternalSideEffectsBlocked()
+        ? "suppressed_staging_safe_mode"
+        : "suppressed_uat_safe_mode",
+      deleted: false,
+    };
   }
 
   const normalizedPublicId = publicId.trim();

@@ -27,6 +27,7 @@ import { WhatsAppWebhookEvent } from "../models/WhatsAppWebhookEvent.js";
 import { NotificationOutbox } from "../models/NotificationOutbox.js";
 import { Order } from "../models/Order.js";
 import { isUatExternalSideEffectsBlocked } from "../config/uatSafeMode.js";
+import { isStagingExternalSideEffectsBlocked } from "../config/stagingSafeMode.js";
 import { logUatSuppressed } from "../services/uatSafetyLog.js";
 import { logger } from "../lib/logger.js";
 
@@ -561,11 +562,16 @@ export const verifyWebhook = async (
   req: Request,
   res: Response,
 ): Promise<void> => {
-  if (isUatExternalSideEffectsBlocked()) {
+  if (isUatExternalSideEffectsBlocked() || isStagingExternalSideEffectsBlocked()) {
     logUatSuppressed("whatsapp.webhook.verify");
+    if (isStagingExternalSideEffectsBlocked()) console.info("[STAGING_SAFE_MODE] Suppressed external side effect: whatsapp.webhook.verify");
     res.status(403).json({
-      message: "Live WhatsApp webhook verification is blocked in UAT_SAFE_MODE.",
-      code: "UAT_SAFE_MODE_EXTERNAL_BLOCKED",
+      message: isStagingExternalSideEffectsBlocked()
+        ? "Live WhatsApp webhook verification is blocked in STAGING_SAFE_MODE."
+        : "Live WhatsApp webhook verification is blocked in UAT_SAFE_MODE.",
+      code: isStagingExternalSideEffectsBlocked()
+        ? "STAGING_SAFE_MODE_EXTERNAL_BLOCKED"
+        : "UAT_SAFE_MODE_EXTERNAL_BLOCKED",
     });
     return;
   }
@@ -591,11 +597,16 @@ export const receiveWebhook = async (
   req: Request,
   res: Response,
 ): Promise<void> => {
-  if (isUatExternalSideEffectsBlocked()) {
+  if (isUatExternalSideEffectsBlocked() || isStagingExternalSideEffectsBlocked()) {
     logUatSuppressed("whatsapp.webhook.receive");
+    if (isStagingExternalSideEffectsBlocked()) console.info("[STAGING_SAFE_MODE] Suppressed external side effect: whatsapp.webhook.receive");
     res.status(403).json({
-      message: "Live WhatsApp webhook processing is blocked in UAT_SAFE_MODE.",
-      code: "UAT_SAFE_MODE_EXTERNAL_BLOCKED",
+      message: isStagingExternalSideEffectsBlocked()
+        ? "Live WhatsApp webhook processing is blocked in STAGING_SAFE_MODE."
+        : "Live WhatsApp webhook processing is blocked in UAT_SAFE_MODE.",
+      code: isStagingExternalSideEffectsBlocked()
+        ? "STAGING_SAFE_MODE_EXTERNAL_BLOCKED"
+        : "UAT_SAFE_MODE_EXTERNAL_BLOCKED",
     });
     return;
   }

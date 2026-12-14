@@ -537,7 +537,7 @@ async function sendTransformedAdminLoginAlert(
  */
 export async function sendAdminLoginAlert(input: AdminLoginAlertInput): Promise<boolean> {
   try {
-    if (isUatExternalSideEffectsBlocked()) {
+    if (isUatExternalSideEffectsBlocked() || isStagingExternalSideEffectsBlocked()) {
       // Gating/diagnostics are orchestrated by sendAdminLoginAlertOnce for event-scoped flows.
       return false;
     }
@@ -586,7 +586,7 @@ export async function sendAdminLoginAlertOnce(
     });
     purgeAdminLoginAlertClaims(now);
 
-    if (isUatExternalSideEffectsBlocked()) {
+    if (isUatExternalSideEffectsBlocked() || isStagingExternalSideEffectsBlocked()) {
       emitAdminLoginAlertDiagnostic("uat_suppressed", "uat_safe_mode");
       return false;
     }

@@ -519,10 +519,10 @@ export async function processJob(job: OutboxJob): Promise<void> {
       const released = await releaseSuppressedJob(
       job._id,
       workerId,
-      `Suppressed in UAT_SAFE_MODE: external ${job.channel} delivery blocked (not sent, retry not consumed).`,
+      `Suppressed in ${isUatExternalSideEffectsBlocked() ? "UAT_SAFE_MODE" : "STAGING_SAFE_MODE"}: external ${job.channel} delivery blocked (not sent, retry not consumed).`,
     );
     if (!released) {
-      logger.warn("Failed to release UAT-suppressed outbox job", { jobId: job._id, channel: job.channel });
+      logger.warn("Failed to release a safety-mode-suppressed outbox job", { jobId: job._id, channel: job.channel });
     }
     return;
   }

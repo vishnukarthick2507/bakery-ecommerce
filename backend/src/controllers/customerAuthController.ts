@@ -27,6 +27,7 @@ import {
 import { OtpSession } from "../models/OtpSession.js";
 import { CustomerOtpProof } from "../models/CustomerOtpProof.js";
 import { isUatExternalSideEffectsBlocked } from "../config/uatSafeMode.js";
+import { isStagingExternalSideEffectsBlocked } from "../config/stagingSafeMode.js";
 import { logUatSuppressed } from "../services/uatSafetyLog.js";
 
 const PHONE_PATTERN = /^[6-9]\d{9}$/;
@@ -375,11 +376,16 @@ export const googleAuth = async (
   req: AuthRequest,
   res: Response,
 ): Promise<void> => {
-  if (isUatExternalSideEffectsBlocked()) {
+  if (isUatExternalSideEffectsBlocked() || isStagingExternalSideEffectsBlocked()) {
     logUatSuppressed("google_oauth.controller");
+    if (isStagingExternalSideEffectsBlocked()) console.info("[STAGING_SAFE_MODE] Suppressed external side effect: google_oauth.controller");
     res.status(403).json({
-      message: "Google OAuth is blocked in UAT_SAFE_MODE.",
-      code: "UAT_SAFE_MODE_EXTERNAL_BLOCKED",
+      message: isStagingExternalSideEffectsBlocked()
+        ? "Google OAuth is blocked in STAGING_SAFE_MODE."
+        : "Google OAuth is blocked in UAT_SAFE_MODE.",
+      code: isStagingExternalSideEffectsBlocked()
+        ? "STAGING_SAFE_MODE_EXTERNAL_BLOCKED"
+        : "UAT_SAFE_MODE_EXTERNAL_BLOCKED",
     });
     return;
   }
@@ -906,6 +912,16 @@ export const sendOtp = async (
   req: AuthRequest,
   res: Response,
 ): Promise<void> => {
+  // STAGING_SAFE_MODE: email delivery is blocked, so no OTP is created or stored.
+  if (isStagingExternalSideEffectsBlocked()) {
+    console.info("[STAGING_SAFE_MODE] Suppressed external side effect: auth.otp.send");
+    res.status(503).json({
+      message: "Email delivery is blocked in STAGING_SAFE_MODE.",
+      code: "STAGING_SAFE_MODE_EMAIL_BLOCKED",
+    });
+    return;
+  }
+
   const parsed = otpSendSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ message: "Invalid request", errors: parsed.error.flatten() });
@@ -1146,6 +1162,17 @@ export const forgotPassword = async (
   req: AuthRequest,
   res: Response,
 ): Promise<void> => {
+  // STAGING_SAFE_MODE: email delivery is blocked, so no OTP is created or stored.
+  // The same response is returned for every address, so nothing is enumerated.
+  if (isStagingExternalSideEffectsBlocked()) {
+    console.info("[STAGING_SAFE_MODE] Suppressed external side effect: auth.otp.forgot_password");
+    res.status(503).json({
+      message: "Email delivery is blocked in STAGING_SAFE_MODE.",
+      code: "STAGING_SAFE_MODE_EMAIL_BLOCKED",
+    });
+    return;
+  }
+
   const parsed = forgotPasswordSchema.safeParse(req.body);
   if (!parsed.success) {
     // Generic response to avoid email enumeration.
