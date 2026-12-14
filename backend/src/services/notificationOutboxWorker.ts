@@ -1,5 +1,6 @@
 import { claimJob, processJob, recoverExpiredLeases } from "./notificationOutboxService.js";
 import { logger } from "../lib/logger.js";
+import { isStagingExternalSideEffectsBlocked } from "../config/stagingSafeMode.js";
 
 const DEFAULT_POLL_INTERVAL_MS = 5_000;
 const DEFAULT_LEASE_RECOVERY_INTERVAL_MS = 60_000;
@@ -67,6 +68,16 @@ export function startNotificationOutboxWorker(options?: {
   pollIntervalMs?: number;
   leaseRecoveryIntervalMs?: number;
 }): void {
+  // STAGING_SAFE_MODE blocks every external delivery channel, so polling here
+  // would only claim and release the same jobs every 60 seconds. Stay idle
+  // instead: jobs keep their PENDING state, attempt counts and retry times.
+  if (isStagingExternalSideEffectsBlocked()) {
+    logger.info(
+      "Notification outbox worker intentionally not started: STAGING_SAFE_MODE=true blocks all external delivery. Jobs stay PENDING.",
+    );
+    return;
+  }
+
   if (workerTimer || recoveryTimer || stopping) {
     // Allow restart only after a clean stop; ignore duplicate starts while active/stopping.
     if (stopping) return;
