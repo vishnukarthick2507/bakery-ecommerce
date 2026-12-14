@@ -12,3 +12,6 @@ tsconfig.tsbuildinfo
 playwright-report/
 test-results/
 backend/audit-staging.json
+
+# Local Playwright screenshots (not project assets)
+/screenshot-*.png
