@@ -7,6 +7,14 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
  * no job is claimed and no attempt counter changes. UAT is mocked off here so
  * every assertion is caused by staging alone.
  */
+const emailMocks = vi.hoisted(() => ({
+  sendCustomerOrderEmailOnce: vi.fn(),
+  sendOtpEmail: vi.fn(),
+  emitEmailSuppressionDiagnostic: vi.fn(),
+}));
+
+vi.mock("../src/services/emailService.js", () => emailMocks);
+
 vi.mock("../src/config/uatSafeMode.js", () => ({
   isUatExternalSideEffectsBlocked: () => false,
   isUatSafeModeEnabled: () => false,
@@ -62,6 +70,8 @@ afterAll(async () => {
 beforeEach(async () => {
   await clearTestDB();
   vi.unstubAllGlobals();
+  emailMocks.sendCustomerOrderEmailOnce.mockReset();
+  emailMocks.sendOtpEmail.mockReset();
 });
 
 afterEach(async () => {
@@ -111,16 +121,18 @@ describe("notification outbox in STAGING_SAFE_MODE", () => {
     expect(String(doc?.lastError ?? "")).toContain("STAGING_SAFE_MODE");
   });
 
-  it("still claims and processes jobs in normal mode (staging off)", async () => {
+  it("claims and delivers the job in normal mode (staging off)", async () => {
     delete process.env.STAGING_SAFE_MODE;
+    emailMocks.sendCustomerOrderEmailOnce.mockResolvedValue(true);
     const jobId = await seedDueEmailJob("idem-normal-claim");
 
     startNotificationOutboxWorker({ pollIntervalMs: 50, leaseRecoveryIntervalMs: 60_000 });
     await sleep(600);
 
     const doc = await NotificationOutbox.findById(jobId).lean();
-    expect(doc?.attemptCount ?? 0).toBeGreaterThanOrEqual(1);
-    expect(doc?.status).not.toBe("PENDING");
+    expect(doc?.status).toBe("SENT");
+    expect(doc?.attemptCount).toBe(1);
+    expect(emailMocks.sendCustomerOrderEmailOnce).toHaveBeenCalledTimes(1);
   });
 
   it("stays stoppable and reports not running when staging skipped the worker", async () => {
