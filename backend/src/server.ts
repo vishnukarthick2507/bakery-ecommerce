@@ -37,6 +37,11 @@ import {
   isUatSafeModeEnabled,
 } from "./config/uatSafeMode.js";
 import {
+  assertStagingSafeModeMongoTarget,
+  isStagingSafeModeEnabledSafe,
+  parseStagingSafeModeEnv,
+} from "./config/stagingSafeMode.js";
+import {
   assertEmailDeliverySafetyConfig,
   isExternalEmailDeliveryBlocked,
 } from "./config/emailDeliverySafety.js";
@@ -104,9 +109,23 @@ app.use(express.json());
 
 // Health check endpoint — lightweight, no secrets, reports database/readiness.
 // Webhook index readiness is reported separately so non-webhook routes remain available.
+//
+// STAGING_SAFE_MODE: an instance without a successful database connection is not
+// operational, so the response is 503 instead of 200 "degraded". Normal mode keeps
+// its existing 200 degraded semantics, so production health checks are unchanged.
 app.get("/health", (_req, res) => {
   const razorpayWebhookIndex = getRazorpayWebhookIndexStatus();
   const ready = dbReady && razorpayWebhookIndex.ready;
+
+  if (!dbReady && isStagingSafeModeEnabledSafe()) {
+    res.status(503).json({
+      status: "unavailable",
+      service: "bakery-api",
+      database: "disconnected",
+    });
+    return;
+  }
+
   res.status(200).json({
     status: ready ? "ok" : "degraded",
     service: "bakery-api",
@@ -144,7 +163,18 @@ app.use("/api/whatsapp", whatsappWebhookRoutes);
 let server: ReturnType<typeof app.listen> | null = null;
 
 // Database connection is handled by config/db.ts (shared helper).
-// It preserves normal-mode degraded startup and UAT fail-fast throw behavior.
+// It preserves normal-mode degraded startup and UAT/staging fail-fast throw behavior.
+
+/** Closes the HTTP listener but never waits more than 5s for open connections. */
+async function closeHttpServer(target: ReturnType<typeof app.listen>): Promise<void> {
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, 5_000);
+    target.close(() => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
 
 export const startServer = async (): Promise<void> => {
   // Validate EMAIL_EXTERNAL_DELIVERY_BLOCKED regardless of mode. Missing defaults to false;
@@ -158,10 +188,43 @@ export const startServer = async (): Promise<void> => {
     process.exit(1);
   }
 
+  // Resolve both safety flags BEFORE listening. An invalid boolean value must
+  // stop startup here, not surface later as a silently degraded service.
+  let uatSafeMode = false;
+  let stagingSafeMode = false;
+  try {
+    uatSafeMode = isUatSafeModeEnabled();
+    stagingSafeMode = parseStagingSafeModeEnv();
+  } catch (error) {
+    const message = getUatSafeModeStartupErrorMessage(error);
+    logger.error("Safety-mode startup validation failed", { error: message });
+    throw new Error(message);
+  }
+
+  // Never run two conflicting database safety policies. Do not pick one silently.
+  if (uatSafeMode && stagingSafeMode) {
+    const message =
+      "STAGING_SAFE_MODE and UAT_SAFE_MODE cannot both be true. Set one of them to false and restart.";
+    logger.error(message);
+    throw new Error(message);
+  }
+
+  // STAGING_SAFE_MODE: validate the Atlas target before listening, so a bad
+  // target never becomes a reachable HTTP service.
+  if (stagingSafeMode) {
+    try {
+      assertStagingSafeModeMongoTarget(process.env.MONGODB_URI);
+    } catch (error) {
+      const message = getUatSafeModeStartupErrorMessage(error);
+      logger.error("STAGING_SAFE_MODE startup validation failed", { error: message });
+      throw new Error(message);
+    }
+  }
+
   // Validate UAT_SAFE_MODE and (when enabled) the verified local UAT MongoDB
   // target before listening/connecting/starting workers. In UAT_SAFE_MODE this
   // must fail safely and never fall back to another database.
-  if (isUatSafeModeEnabled()) {
+  if (uatSafeMode) {
     try {
       assertUatSafeModeConfig();
     } catch (error) {
@@ -184,29 +247,33 @@ export const startServer = async (): Promise<void> => {
     );
   }
 
-  // Start the HTTP server first so /health responds immediately in normal mode.
-  // In UAT_SAFE_MODE we must not continue with an unverified database target.
+  // Start the HTTP server after safety validation so a rejected target or an
+  // invalid flag never becomes a reachable service. Health is 503 in staging
+  // until the database connection succeeds.
   server = app.listen(PORT, () => {
     logger.info("API server started", {
       port: PORT,
       env: process.env.NODE_ENV,
       database: dbReady ? "connected" : "connecting",
-      uatSafeMode: isUatSafeModeEnabled(),
+      uatSafeMode,
+      stagingSafeMode,
       emailExternalDeliveryBlocked: isExternalEmailDeliveryBlocked(),
     });
   });
 
-  // Connect to the database. In UAT_SAFE_MODE this is safety-critical and
-  // failures must abort startup instead of continuing in degraded/fallback mode.
+  // Connect to the database. In UAT_SAFE_MODE or STAGING_SAFE_MODE this is
+  // safety-critical: a failure stops the process instead of leaving a reachable
+  // service without its verified database.
   try {
     dbReady = await connectDB();
   } catch (error) {
-    if (isUatSafeModeEnabled()) {
-      logger.error("UAT_SAFE_MODE database validation/connection failed", {
+    if (uatSafeMode || stagingSafeMode) {
+      const mode = stagingSafeMode ? "STAGING_SAFE_MODE" : "UAT_SAFE_MODE";
+      logger.error(`${mode} database validation/connection failed`, {
         error: getUatSafeModeStartupErrorMessage(error),
       });
       if (server) {
-        await new Promise<void>((resolve) => server!.close(() => resolve()));
+        await closeHttpServer(server);
       }
       process.exit(1);
     }
@@ -251,8 +318,9 @@ export const startServer = async (): Promise<void> => {
     }
   }
 
-  // Start background workers only when DB is ready. Workers depend on MongoDB;
-  // starting them without a connection causes avoidable noisy failures.
+  // Start background workers only after a successful database connection.
+  // Workers depend on MongoDB; starting them without a connection causes
+  // avoidable noisy failures.
   if (dbReady) {
     try {
       startInventoryExpiryWorker();
@@ -295,10 +363,20 @@ export const startServer = async (): Promise<void> => {
 if (process.env.NODE_ENV !== "test") {
   void startServer().catch((error) => {
     logger.error(
-      "Server startup failed: " +
-        (error instanceof Error ? error.message : String(error)),
+      "Server startup failed: " + getUatSafeModeStartupErrorMessage(error),
     );
-    if (isUatSafeModeEnabled()) {
+
+    // Fail closed: an invalid or enabled safety flag must never leave a
+    // half-started process alive.
+    let safetyModeEnabled = false;
+    try {
+      safetyModeEnabled = isUatSafeModeEnabled() || isStagingSafeModeEnabledSafe();
+    } catch {
+      safetyModeEnabled = true; // invalid flag value: treat as enabled
+    }
+    // A present but invalid STAGING_SAFE_MODE value reads as "disabled" through
+    // the safe accessor, so presence alone must also stop the process.
+    if (safetyModeEnabled || process.env.STAGING_SAFE_MODE !== undefined) {
       process.exit(1);
     }
   });

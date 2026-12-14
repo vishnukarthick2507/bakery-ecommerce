@@ -17,14 +17,20 @@ import { logger } from "../lib/logger.js";
  * is enforced and failures throw a redacted-safe error for the caller to handle.
  */
 export async function connectDB(): Promise<boolean> {
+  // Resolve both safety flags once, before the guarded block. If a value is
+  // invalid, that error propagates unchanged and can never replace the
+  // original database error raised further below.
+  const uatSafeMode = isUatSafeModeEnabled();
+  const stagingSafeMode = isStagingSafeModeEnabled();
+
   try {
     const mongoURI = process.env.MONGODB_URI;
 
-    if (isUatSafeModeEnabled()) {
+    if (uatSafeMode) {
       assertUatSafeModeMongoTarget(mongoURI);
     }
 
-    if (isStagingSafeModeEnabled()) {
+    if (stagingSafeMode) {
       assertStagingSafeModeMongoTarget(mongoURI);
     }
 
@@ -41,8 +47,12 @@ export async function connectDB(): Promise<boolean> {
     logger.info("MongoDB connected successfully");
     return true;
   } catch (error) {
-    if (isUatSafeModeEnabled() || isStagingSafeModeEnabled()) {
-      throw new Error(getUatSafeModeStartupErrorMessage(error));
+    if (uatSafeMode || stagingSafeMode) {
+      // Keep the redacted message and keep the original error as the cause for
+      // in-process diagnostics. Callers log only the message.
+      const redacted = new Error(getUatSafeModeStartupErrorMessage(error));
+      redacted.cause = error;
+      throw redacted;
     }
 
     logger.error(
