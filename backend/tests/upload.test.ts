@@ -152,5 +152,25 @@ describe("Cloudinary Upload Signature", () => {
       const bodyString = JSON.stringify(response.body);
       expect(bodyString).not.toContain(process.env.CLOUDINARY_API_SECRET);
     });
+
+    it("rate limits admin signature requests and returns retry information", async () => {
+      const admin = await Admin.findOne({ username: "testadmin" });
+      const token = makeAdminToken(admin!._id.toString());
+      let lastStatus = 200;
+      let lastBody: any = null;
+
+      for (let i = 0; i < 40; i++) {
+        const response = await request(app)
+          .post("/api/admin/uploads/signature")
+          .set("Authorization", `Bearer ${token}`);
+        lastStatus = response.status;
+        lastBody = response.body;
+        if (response.status === 429) break;
+      }
+
+      expect(lastStatus).toBe(429);
+      expect(lastBody.message).toMatch(/too many upload signature requests/i);
+      expect(lastBody.retryAfterSeconds).toBeGreaterThan(0);
+    });
   });
 });

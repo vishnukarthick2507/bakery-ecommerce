@@ -102,6 +102,7 @@ export default function CustomerOrderDetailPage() {
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [isCancelling, setIsCancelling] = useState(false)
   const [proposing, setProposing] = useState<'accept' | 'decline' | 'alternative' | null>(null)
   const [alternativeDate, setAlternativeDate] = useState('')
   const [alternativeTime, setAlternativeTime] = useState('')
@@ -213,6 +214,45 @@ function formatCountdown(seconds: number | null): string {
 
     return () => clearInterval(timerId)
   }, [order?.proposedSlot?.expiresAt, order?.proposedSlot?.status])
+
+  const cancellableStatuses = new Set([
+    'PLACED',
+    'PAYMENT_CONFIRMED',
+    'CONFIRMED',
+    'PREPARING',
+    'READY',
+    'READY_FOR_PICKUP',
+  ])
+
+  const cancelOrder = async () => {
+    if (!order || isCancelling) return
+    setIsCancelling(true)
+    setError('')
+    try {
+      const response = await fetch(
+        `/api/orders/${encodeURIComponent(order.orderNumber)}/cancel`,
+        {
+          method: 'POST',
+          credentials: 'include',
+        },
+      )
+      const data = await response.json()
+      if (!response.ok) {
+        throw new Error(data.message || 'Unable to cancel order.')
+      }
+      setOrder((current) => current
+        ? {
+            ...current,
+            orderStatus: 'CANCELLED',
+            paymentStatus: data.order?.paymentStatus ?? current.paymentStatus,
+          }
+        : current)
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'Unable to cancel order.')
+    } finally {
+      setIsCancelling(false)
+    }
+  }
 
   const startRetryPayment = async (
     orderNumber: string,
@@ -752,6 +792,28 @@ function formatCountdown(seconds: number | null): string {
             confirmed delivery slot remains unchanged. The bakery will follow up
             with you shortly.
           </p>
+        </section>
+      )}
+
+      {cancellableStatuses.has(order.orderStatus) && (
+        <section className="mt-10 rounded-[2rem] border border-border bg-card p-6 sm:p-8 shadow-sm">
+          <h2 className="text-xl font-semibold text-primary">Cancel order</h2>
+          <p className="mt-2 text-sm text-muted-foreground">
+            You can cancel while the order is still being prepared. Paid orders require manual refund review.
+          </p>
+          {error && (
+            <div className="mt-4 rounded-xl border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive">
+              {error}
+            </div>
+          )}
+          <button
+            type="button"
+            disabled={isCancelling}
+            onClick={() => void cancelOrder()}
+            className="mt-4 inline-flex items-center rounded-xl border border-destructive/40 px-5 py-3 text-sm font-semibold text-destructive hover:bg-destructive/5 disabled:opacity-60"
+          >
+            {isCancelling ? 'Cancelling…' : 'Cancel order'}
+          </button>
         </section>
       )}
 

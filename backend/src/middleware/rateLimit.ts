@@ -247,3 +247,39 @@ export const createCustomCakeRequestLimiter = rateLimit({
     res.status(options.statusCode).json(options.message);
   },
 });
+
+export const adminUploadSignatureLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  limit: 30, // 30 signature requests per admin+IP per 15 minutes
+  standardHeaders: "draft-6",
+  legacyHeaders: false,
+  keyGenerator: (req) => {
+    const adminId = (req as { admin?: { id?: string } }).admin?.id?.trim() || "unknown-admin";
+    return `admin-upload:${adminId}:${ipKeyGenerator(req.ip ?? "127.0.0.1")}`;
+  },
+  message: {
+    message: "Too many upload signature requests. Please try again later.",
+    retryAfterSeconds: 900,
+  },
+  handler: (_req, res, _next, options) => {
+    res.status(options.statusCode).json(options.message);
+  },
+});
+
+export const customerUploadSignatureLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  limit: 20, // 20 signature requests per customer+IP per 15 minutes
+  standardHeaders: "draft-6",
+  legacyHeaders: false,
+  keyGenerator: (req) => {
+    const customerId = (req as { customer?: { id?: string } }).customer?.id?.trim() || "unknown-customer";
+    return `customer-upload:${customerId}:${ipKeyGenerator(req.ip ?? "127.0.0.1")}`;
+  },
+  message: {
+    message: "Too many upload signature requests. Please try again later.",
+    retryAfterSeconds: 900,
+  },
+  handler: (_req, res, _next, options) => {
+    res.status(options.statusCode).json(options.message);
+  },
+});

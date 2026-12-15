@@ -1,4 +1,4 @@
-import express from "express";
+import express, { type Express } from "express";
 import cors from "cors";
 import cookieParser from "cookie-parser";
 import helmet from "helmet";
@@ -37,13 +37,24 @@ import {
   isUatSafeModeEnabled,
 } from "./config/uatSafeMode.js";
 import {
+  assertStagingSafeModeMongoTarget,
+  isStagingSafeModeEnabledSafe,
+  parseStagingSafeModeEnv,
+} from "./config/stagingSafeMode.js";
+import {
   assertEmailDeliverySafetyConfig,
   isExternalEmailDeliveryBlocked,
 } from "./config/emailDeliverySafety.js";
+import {
+  getRazorpayWebhookIndexStatus,
+  markRazorpayWebhookIndexNotReady,
+  refreshRazorpayWebhookIndexStatus,
+} from "./config/razorpayWebhookIndexReadiness.js";
+import { validateUatRazorpayKey } from "./config/uatStartupGuard.js";
 
 dotenv.config();
 
-const app = express();
+export const app: Express = express();
 app.set("trust proxy", 1);
 const PORT = process.env.PORT || 5000;
 
@@ -97,12 +108,33 @@ app.use(
 
 app.use(express.json());
 
-// Health check endpoint — lightweight, no secrets, reports database readiness.
+// Health check endpoint — lightweight, no secrets, reports database/readiness.
+// Webhook index readiness is reported separately so non-webhook routes remain available.
+//
+// STAGING_SAFE_MODE: an instance without a successful database connection is not
+// operational, so the response is 503 instead of 200 "degraded". Normal mode keeps
+// its existing 200 degraded semantics, so production health checks are unchanged.
 app.get("/health", (_req, res) => {
+  const razorpayWebhookIndex = getRazorpayWebhookIndexStatus();
+  const ready = dbReady && razorpayWebhookIndex.ready;
+
+  if (!dbReady && isStagingSafeModeEnabledSafe()) {
+    res.status(503).json({
+      status: "unavailable",
+      service: "bakery-api",
+      database: "disconnected",
+    });
+    return;
+  }
+
   res.status(200).json({
-    status: dbReady ? "ok" : "degraded",
+    status: ready ? "ok" : "degraded",
     service: "bakery-api",
     database: dbReady ? "connected" : "disconnected",
+    razorpayWebhook: {
+      indexReady: razorpayWebhookIndex.ready,
+      reason: razorpayWebhookIndex.reason,
+    },
   });
 });
 
@@ -131,46 +163,21 @@ app.use("/api/whatsapp", whatsappWebhookRoutes);
 
 let server: ReturnType<typeof app.listen> | null = null;
 
-/**
- * Connect to MongoDB in the background. In normal mode this never calls
- * process.exit — a database outage must degrade the service, not kill the
- * HTTP server. In UAT_SAFE_MODE, target validation/connection safety is
- * enforced and startup must fail safely instead of falling back.
- */
-async function connectDatabase(): Promise<void> {
-  try {
-    const mongoURI = process.env.MONGODB_URI;
+// Database connection is handled by config/db.ts (shared helper).
+// It preserves normal-mode degraded startup and UAT/staging fail-fast throw behavior.
 
-    if (isUatSafeModeEnabled()) {
-      assertUatSafeModeMongoTarget(mongoURI);
-    }
-
-    if (!mongoURI) {
-      logger.error("Database connection skipped: MONGODB_URI is not configured.");
-      return;
-    }
-
-    await mongoose.connect(mongoURI, {
-      serverSelectionTimeoutMS: 10000,
-      connectTimeoutMS: 10000,
+/** Closes the HTTP listener but never waits more than 5s for open connections. */
+async function closeHttpServer(target: ReturnType<typeof app.listen>): Promise<void> {
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, 5_000);
+    target.close(() => {
+      clearTimeout(timer);
+      resolve();
     });
-
-    dbReady = true;
-    logger.info("MongoDB connected successfully");
-  } catch (error) {
-    dbReady = false;
-    if (isUatSafeModeEnabled()) {
-      throw new Error(getUatSafeModeStartupErrorMessage(error));
-    }
-    logger.error(
-      "Database connection failed: " +
-        (error instanceof Error ? error.message : String(error)) +
-        ". Check MONGODB_URI and MongoDB Atlas Network Access. The HTTP server will keep running in degraded mode.",
-    );
-  }
+  });
 }
 
-const startServer = async (): Promise<void> => {
+export const startServer = async (): Promise<void> => {
   // Validate EMAIL_EXTERNAL_DELIVERY_BLOCKED regardless of mode. Missing defaults to false;
   // invalid values must fail startup to avoid silently permitting external email delivery.
   try {
@@ -182,10 +189,43 @@ const startServer = async (): Promise<void> => {
     process.exit(1);
   }
 
+  // Resolve both safety flags BEFORE listening. An invalid boolean value must
+  // stop startup here, not surface later as a silently degraded service.
+  let uatSafeMode = false;
+  let stagingSafeMode = false;
+  try {
+    uatSafeMode = isUatSafeModeEnabled();
+    stagingSafeMode = parseStagingSafeModeEnv();
+  } catch (error) {
+    const message = getUatSafeModeStartupErrorMessage(error);
+    logger.error("Safety-mode startup validation failed", { error: message });
+    throw new Error(message);
+  }
+
+  // Never run two conflicting database safety policies. Do not pick one silently.
+  if (uatSafeMode && stagingSafeMode) {
+    const message =
+      "STAGING_SAFE_MODE and UAT_SAFE_MODE cannot both be true. Set one of them to false and restart.";
+    logger.error(message);
+    throw new Error(message);
+  }
+
+  // STAGING_SAFE_MODE: validate the Atlas target before listening, so a bad
+  // target never becomes a reachable HTTP service.
+  if (stagingSafeMode) {
+    try {
+      assertStagingSafeModeMongoTarget(process.env.MONGODB_URI);
+    } catch (error) {
+      const message = getUatSafeModeStartupErrorMessage(error);
+      logger.error("STAGING_SAFE_MODE startup validation failed", { error: message });
+      throw new Error(message);
+    }
+  }
+
   // Validate UAT_SAFE_MODE and (when enabled) the verified local UAT MongoDB
   // target before listening/connecting/starting workers. In UAT_SAFE_MODE this
   // must fail safely and never fall back to another database.
-  if (isUatSafeModeEnabled()) {
+  if (uatSafeMode) {
     try {
       assertUatSafeModeConfig();
     } catch (error) {
@@ -194,6 +234,16 @@ const startServer = async (): Promise<void> => {
       });
       process.exit(1);
     }
+  }
+
+  // UAT service guard: only when the database name is exactly bakery_uat,
+  // refuse to start without a Razorpay TEST key id (rzp_test_).
+  // For every other database name this check does nothing.
+  const uatRazorpayGuard = validateUatRazorpayKey(process.env);
+  if (!uatRazorpayGuard.ok) {
+    logger.error(uatRazorpayGuard.message);
+    process.exit(1);
+    return;
   }
 
   // Validate JWT secret before listening — this is a required dependency.
@@ -208,32 +258,62 @@ const startServer = async (): Promise<void> => {
     );
   }
 
-  // Start the HTTP server first so /health responds immediately in normal mode.
-  // In UAT_SAFE_MODE we must not continue with an unverified database target.
+  // Start the HTTP server after safety validation so a rejected target or an
+  // invalid flag never becomes a reachable service. Health is 503 in staging
+  // until the database connection succeeds.
   server = app.listen(PORT, () => {
     logger.info("API server started", {
       port: PORT,
       env: process.env.NODE_ENV,
       database: dbReady ? "connected" : "connecting",
-      uatSafeMode: isUatSafeModeEnabled(),
+      uatSafeMode,
+      stagingSafeMode,
       emailExternalDeliveryBlocked: isExternalEmailDeliveryBlocked(),
     });
   });
 
-  // Connect to the database. In UAT_SAFE_MODE this is safety-critical and
-  // failures must abort startup instead of continuing in degraded/fallback mode.
+  // Connect to the database. In UAT_SAFE_MODE or STAGING_SAFE_MODE this is
+  // safety-critical: a failure stops the process instead of leaving a reachable
+  // service without its verified database.
   try {
-    await connectDatabase();
+    dbReady = await connectDB();
   } catch (error) {
-    if (isUatSafeModeEnabled()) {
-      logger.error("UAT_SAFE_MODE database validation/connection failed", {
+    if (uatSafeMode || stagingSafeMode) {
+      const mode = stagingSafeMode ? "STAGING_SAFE_MODE" : "UAT_SAFE_MODE";
+      logger.error(`${mode} database validation/connection failed`, {
         error: getUatSafeModeStartupErrorMessage(error),
       });
       if (server) {
-        await new Promise<void>((resolve) => server!.close(() => resolve()));
+        await closeHttpServer(server);
       }
       process.exit(1);
     }
+  }
+
+  // Razorpay webhook ledger safety: verify required unique index (read-only) after DB connect.
+  // Do not create/sync indexes automatically. Webhook processing is guarded separately.
+  mongoose.connection.on("disconnected", () => {
+    dbReady = false;
+    markRazorpayWebhookIndexNotReady("database_disconnected");
+  });
+  mongoose.connection.on("connected", () => {
+    dbReady = true;
+    void refreshRazorpayWebhookIndexStatus().catch((error) => {
+      logger.error("Razorpay webhook index readiness refresh failed on reconnect", {
+        errorName: error instanceof Error ? error.name : "Error",
+      });
+    });
+  });
+
+  if (dbReady) {
+    const indexStatus = await refreshRazorpayWebhookIndexStatus();
+    if (!indexStatus.ready) {
+      logger.warn("Razorpay webhook index readiness check did not pass; webhooks will be blocked until verified", {
+        reason: indexStatus.reason,
+      });
+    }
+  } else {
+    markRazorpayWebhookIndexNotReady("database_not_connected");
   }
 
   // Ensure Mongoose indexes exist. Non-fatal: orders still work without
@@ -249,8 +329,9 @@ const startServer = async (): Promise<void> => {
     }
   }
 
-  // Start background workers only when DB is ready. Workers depend on MongoDB;
-  // starting them without a connection causes avoidable noisy failures.
+  // Start background workers only after a successful database connection.
+  // Workers depend on MongoDB; starting them without a connection causes
+  // avoidable noisy failures.
   if (dbReady) {
     try {
       startInventoryExpiryWorker();
@@ -290,38 +371,50 @@ const startServer = async (): Promise<void> => {
 
 // Start the server. Any startup error is logged clearly (no secrets)
 // instead of crashing the process silently.
-void startServer().catch((error) => {
-  logger.error(
-    "Server startup failed: " +
-      (error instanceof Error ? error.message : String(error)),
-  );
-  if (isUatSafeModeEnabled()) {
+if (process.env.NODE_ENV !== "test") {
+  void startServer().catch((error) => {
+    logger.error(
+      "Server startup failed: " + getUatSafeModeStartupErrorMessage(error),
+    );
+
+    // Fail closed: an invalid or enabled safety flag must never leave a
+    // half-started process alive.
+    let safetyModeEnabled = false;
+    try {
+      safetyModeEnabled = isUatSafeModeEnabled() || isStagingSafeModeEnabledSafe();
+    } catch {
+      safetyModeEnabled = true; // invalid flag value: treat as enabled
+    }
+    // A present but invalid STAGING_SAFE_MODE value reads as "disabled" through
+    // the safe accessor, so presence alone must also stop the process.
+    if (safetyModeEnabled || process.env.STAGING_SAFE_MODE !== undefined) {
+      process.exit(1);
+    }
+  });
+
+  // Graceful shutdown: close HTTP server, MongoDB, and expiry worker.
+  async function gracefulShutdown(signal: string): Promise<void> {
+    logger.info(`Received ${signal}, shutting down gracefully`);
+    const srv = server;
+    if (srv) {
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+    }
+    stopInventoryExpiryWorker();
+    stopProposalExpiryWorker();
+    await stopNotificationOutboxWorker();
+    await mongoose.disconnect();
+    logger.info("Graceful shutdown complete");
+    process.exit(0);
+  }
+
+  process.on("SIGTERM", () => void gracefulShutdown("SIGTERM"));
+  process.on("SIGINT", () => void gracefulShutdown("SIGINT"));
+  process.on("uncaughtException", (error) => {
+    logger.error("Uncaught exception", { error: error.message });
     process.exit(1);
-  }
-});
-
-// Graceful shutdown: close HTTP server, MongoDB, and expiry worker.
-async function gracefulShutdown(signal: string): Promise<void> {
-  logger.info(`Received ${signal}, shutting down gracefully`);
-  const srv = server;
-  if (srv) {
-    await new Promise<void>((resolve) => srv.close(() => resolve()));
-  }
-  stopInventoryExpiryWorker();
-  stopProposalExpiryWorker();
-  await stopNotificationOutboxWorker();
-  await mongoose.disconnect();
-  logger.info("Graceful shutdown complete");
-  process.exit(0);
+  });
+  process.on("unhandledRejection", (reason) => {
+    logger.error("Unhandled rejection", { reason: String(reason) });
+    process.exit(1);
+  });
 }
-
-process.on("SIGTERM", () => void gracefulShutdown("SIGTERM"));
-process.on("SIGINT", () => void gracefulShutdown("SIGINT"));
-process.on("uncaughtException", (error) => {
-  logger.error("Uncaught exception", { error: error.message });
-  process.exit(1);
-});
-process.on("unhandledRejection", (reason) => {
-  logger.error("Unhandled rejection", { reason: String(reason) });
-  process.exit(1);
-});

@@ -1,22 +1,29 @@
 import { Analytics } from '@vercel/analytics/next'
 import type { Metadata, Viewport } from 'next'
-import { Inter, Playfair_Display } from 'next/font/google'
+import localFont from 'next/font/local'
 import { Providers } from '@/components/providers'
 import { LayoutWrapper } from '@/components/layout/layout-wrapper'
 import { siteConfig } from '@/lib/site-config'
+import { CANONICAL_SITE_ORIGIN } from '../backend/src/sitemapData'
 import './globals.css'
 
-const inter = Inter({ subsets: ['latin'], variable: '--font-inter', display: 'swap' })
-const playfair = Playfair_Display({
-  subsets: ['latin'],
+const inter = localFont({
+  src: '../public/fonts/inter-latin.woff2',
+  weight: '100 900',
+  style: 'normal',
+  variable: '--font-inter',
+  display: 'swap',
+})
+const playfair = localFont({
+  src: '../public/fonts/playfair-display-latin.woff2',
+  weight: '400 900',
+  style: 'normal',
   variable: '--font-playfair',
   display: 'swap',
 })
 
 export const metadata: Metadata = {
-  metadataBase: new URL(
-    process.env.NEXT_PUBLIC_SITE_URL ?? 'http://localhost:3000',
-  ),
+  metadataBase: new URL(CANONICAL_SITE_ORIGIN),
   title: {
     default: `${siteConfig.name} — ${siteConfig.tagline}`,
     template: `%s | ${siteConfig.name}`,

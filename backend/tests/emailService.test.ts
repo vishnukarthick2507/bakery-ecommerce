@@ -51,7 +51,7 @@ describe("sendOtpEmail (Brevo HTTPS transactional API)", () => {
       "LOGIN",
     );
 
-    expect(result).toBe(true);
+    expect(result).toEqual({ ok: true });
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0]!;
     expect(url).toBe("https://api.brevo.com/v3/smtp/email");
@@ -90,7 +90,7 @@ describe("sendOtpEmail (Brevo HTTPS transactional API)", () => {
     // Deliberately leave BREVO_API_KEY unset.
     const result = await sendOtpEmail("customer@example.com", "123456", "LOGIN");
 
-    expect(result).toBe(false);
+    expect(result).toEqual({ ok: false, reason: "not_configured" });
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -102,7 +102,7 @@ describe("sendOtpEmail (Brevo HTTPS transactional API)", () => {
 
     const result = await sendOtpEmail("customer@example.com", "123456", "REGISTER");
 
-    expect(result).toBe(false);
+    expect(result).toEqual({ ok: false, reason: "provider_rejected" });
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
@@ -118,7 +118,7 @@ describe("sendOtpEmail (Brevo HTTPS transactional API)", () => {
 
     const result = await sendOtpEmail("customer@example.com", "123456", "LOGIN");
 
-    expect(result).toBe(false);
+    expect(result).toEqual({ ok: false, reason: "ambiguous" });
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
@@ -130,7 +130,7 @@ describe("sendOtpEmail (Brevo HTTPS transactional API)", () => {
 
     const result = await sendOtpEmail("customer@example.com", "123456", "LOGIN");
 
-    expect(result).toBe(false);
+    expect(result).toEqual({ ok: false, reason: "ambiguous" });
   });
 
   it("applies a request timeout via AbortController", async () => {
@@ -362,7 +362,7 @@ describe("EMAIL_EXTERNAL_DELIVERY_BLOCKED suppression", () => {
 
   it("blocks OTP email without calling provider and without reporting sent", async () => {
     const result = await sendOtpEmail("customer@example.com", "123456", "LOGIN");
-    expect(result).toBe(false);
+    expect(result).toEqual({ ok: false, reason: "suppressed" });
     expect(fetchMock).not.toHaveBeenCalled();
   });
 

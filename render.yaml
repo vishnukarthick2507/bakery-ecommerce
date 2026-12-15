@@ -13,7 +13,7 @@ services:
     env: node
     region: oregon
     branch: main
-    buildCommand: cd backend && pnpm install --frozen-lockfile
+    buildCommand: cd backend && npm ci
     startCommand: cd backend && npx tsx src/server.ts
     envVars:
       - key: NODE_ENV

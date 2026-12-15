@@ -1,5 +1,6 @@
 import Razorpay from "razorpay";
 import { isUatExternalSideEffectsBlocked } from "../config/uatSafeMode.js";
+import { isStagingExternalSideEffectsBlocked } from "../config/stagingSafeMode.js";
 import { logUatSuppressed } from "./uatSafetyLog.js";
 
 let client: Razorpay | null = null;
@@ -13,9 +14,9 @@ export function getRazorpayKeySecret(): string | null {
 }
 
 export function getRazorpayClient(): Razorpay {
-  if (isUatExternalSideEffectsBlocked()) {
+  if (isUatExternalSideEffectsBlocked() || isStagingExternalSideEffectsBlocked()) {
     logUatSuppressed("razorpay.client_access");
-    throw new Error("Razorpay live API access is blocked in UAT_SAFE_MODE.");
+    throw new Error("Razorpay live API access is blocked in UAT_SAFE_MODE or staging.");
   }
 
   if (client) return client;

@@ -119,6 +119,7 @@ describe("notification outbox - EMAIL block does not affect WhatsApp (unit)", ()
       normalizedParams: baseWhatsAppJob.params,
     });
     sendWhatsAppTemplateMock.mockResolvedValue({ accepted: true, providerMessageId: "wamid.test" });
+    sendCustomerOrderEmailOnceMock.mockResolvedValue(true);
   });
 
   it("suppresses EMAIL and still processes valid WhatsApp in the same processing cycle", async () => {
@@ -174,6 +175,184 @@ describe("notification outbox - EMAIL block does not affect WhatsApp (unit)", ()
     expect(updateOneMock.mock.calls[1]![1]).toMatchObject({
       $set: { status: "SENT", metaMessageId: "wamid.test" },
       $unset: { workerId: "", leaseExpiresAt: "" },
+    });
+  });
+
+  it("email success does not mark WhatsApp success when WhatsApp delivery fails", async () => {
+    sendCustomerOrderEmailOnceMock.mockResolvedValue(true);
+    sendWhatsAppTemplateMock.mockResolvedValue({ accepted: false });
+    findOneMock.mockReturnValue({
+      lean: vi.fn().mockResolvedValue({
+        _id: "wa-job-1",
+        eventType: "ORDER_PLACED",
+        attemptCount: 1,
+        maxAttempts: 5,
+      }),
+    });
+    updateOneMock
+      .mockResolvedValueOnce({ modifiedCount: 1 })
+      .mockResolvedValueOnce({ modifiedCount: 1 });
+
+    await processJob(baseEmailJob as any);
+    await processJob(baseWhatsAppJob as any);
+
+    expect(sendCustomerOrderEmailOnceMock).toHaveBeenCalledTimes(1);
+    expect(sendWhatsAppTemplateMock).toHaveBeenCalledTimes(1);
+    expect(updateOneMock.mock.calls[0]![1]).toMatchObject({
+      $set: { status: "SENT" },
+    });
+    expect(updateOneMock.mock.calls[1]![0]).toEqual({
+      _id: "wa-job-1",
+      status: "PROCESSING",
+      workerId: "worker-1",
+    });
+    expect(updateOneMock.mock.calls[1]![1]).toMatchObject({
+      $set: {
+        status: "RETRYING",
+        lastError: "Delivery failed: WHATSAPP API did not accept message",
+      },
+    });
+  });
+
+  it("email failure does not block WhatsApp success in the same processing cycle", async () => {
+    sendCustomerOrderEmailOnceMock.mockResolvedValue(false);
+    sendWhatsAppTemplateMock.mockResolvedValue({ accepted: true, providerMessageId: "wamid.test" });
+    findOneMock.mockReturnValue({
+      lean: vi.fn().mockResolvedValue({
+        _id: "email-job-1",
+        eventType: "ORDER_PLACED",
+        attemptCount: 1,
+        maxAttempts: 5,
+      }),
+    });
+    updateOneMock
+      .mockResolvedValueOnce({ modifiedCount: 1 })
+      .mockResolvedValueOnce({ modifiedCount: 1 });
+
+    await processJob(baseEmailJob as any);
+    await processJob(baseWhatsAppJob as any);
+
+    expect(sendCustomerOrderEmailOnceMock).toHaveBeenCalledTimes(1);
+    expect(sendWhatsAppTemplateMock).toHaveBeenCalledTimes(1);
+    expect(updateOneMock.mock.calls[0]![0]).toEqual({
+      _id: "email-job-1",
+      status: "PROCESSING",
+      workerId: "worker-1",
+    });
+    expect(updateOneMock.mock.calls[0]![1]).toMatchObject({
+      $set: {
+        status: "RETRYING",
+        lastError: "Delivery failed: EMAIL API did not accept message",
+      },
+    });
+    expect(updateOneMock.mock.calls[1]![0]).toEqual({
+      _id: "wa-job-1",
+      status: "PROCESSING",
+      workerId: "worker-1",
+    });
+    expect(updateOneMock.mock.calls[1]![1]).toMatchObject({
+      $set: { status: "SENT", metaMessageId: "wamid.test" },
+    });
+  });
+
+  it("both channels succeed independently", async () => {
+    sendCustomerOrderEmailOnceMock.mockResolvedValue(true);
+    sendWhatsAppTemplateMock.mockResolvedValue({ accepted: true, providerMessageId: "wamid.test" });
+    updateOneMock
+      .mockResolvedValueOnce({ modifiedCount: 1 })
+      .mockResolvedValueOnce({ modifiedCount: 1 });
+
+    await processJob(baseEmailJob as any);
+    await processJob(baseWhatsAppJob as any);
+
+    expect(updateOneMock).toHaveBeenCalledTimes(2);
+    expect(updateOneMock.mock.calls[0]![0]).toEqual({
+      _id: "email-job-1",
+      status: "PROCESSING",
+      workerId: "worker-1",
+    });
+    expect(updateOneMock.mock.calls[0]![1]).toMatchObject({
+      $set: { status: "SENT" },
+    });
+    expect(updateOneMock.mock.calls[1]![0]).toEqual({
+      _id: "wa-job-1",
+      status: "PROCESSING",
+      workerId: "worker-1",
+    });
+    expect(updateOneMock.mock.calls[1]![1]).toMatchObject({
+      $set: { status: "SENT", metaMessageId: "wamid.test" },
+    });
+  });
+
+  it("both channels fail independently", async () => {
+    sendCustomerOrderEmailOnceMock.mockResolvedValue(false);
+    sendWhatsAppTemplateMock.mockResolvedValue({ accepted: false });
+    findOneMock
+      .mockReturnValueOnce({
+        lean: vi.fn().mockResolvedValue({
+          _id: "email-job-1",
+          eventType: "ORDER_PLACED",
+          attemptCount: 1,
+          maxAttempts: 5,
+        }),
+      })
+      .mockReturnValueOnce({
+        lean: vi.fn().mockResolvedValue({
+          _id: "wa-job-1",
+          eventType: "ORDER_PLACED",
+          attemptCount: 1,
+          maxAttempts: 5,
+        }),
+      });
+    updateOneMock
+      .mockResolvedValueOnce({ modifiedCount: 1 })
+      .mockResolvedValueOnce({ modifiedCount: 1 });
+
+    await processJob(baseEmailJob as any);
+    await processJob(baseWhatsAppJob as any);
+
+    expect(updateOneMock).toHaveBeenCalledTimes(2);
+    expect(updateOneMock.mock.calls[0]![1]).toMatchObject({
+      $set: {
+        status: "RETRYING",
+        lastError: "Delivery failed: EMAIL API did not accept message",
+      },
+    });
+    expect(updateOneMock.mock.calls[1]![1]).toMatchObject({
+      $set: {
+        status: "RETRYING",
+        lastError: "Delivery failed: WHATSAPP API did not accept message",
+      },
+    });
+  });
+
+  it("WhatsApp disabled does not prevent email success", async () => {
+    sendCustomerOrderEmailOnceMock.mockResolvedValue(true);
+    isWhatsAppConfiguredMock.mockReturnValue(false);
+    findOneMock.mockReturnValue({
+      lean: vi.fn().mockResolvedValue({
+        _id: "wa-job-1",
+        eventType: "ORDER_PLACED",
+        attemptCount: 5,
+        maxAttempts: 5,
+      }),
+    });
+    updateOneMock
+      .mockResolvedValueOnce({ modifiedCount: 1 })
+      .mockResolvedValueOnce({ modifiedCount: 1 });
+
+    await processJob(baseEmailJob as any);
+    await processJob(baseWhatsAppJob as any);
+
+    expect(sendWhatsAppTemplateMock).not.toHaveBeenCalled();
+    expect(updateOneMock.mock.calls[0]![1]).toMatchObject({
+      $set: { status: "SENT" },
+    });
+    expect(updateOneMock.mock.calls[1]![1]).toMatchObject({
+      $set: {
+        status: "DEAD_LETTER",
+        lastError: "WhatsApp Cloud API is not configured (missing WHATSAPP_ACCESS_TOKEN or WHATSAPP_PHONE_NUMBER_ID)",
+      },
     });
   });
 });

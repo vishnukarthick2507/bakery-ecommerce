@@ -25,9 +25,12 @@ import { Product } from "../src/models/Product.js";
 import { User } from "../src/models/User.js";
 import { Admin } from "../src/models/Admin.js";
 import { Settings } from "../src/models/Settings.js";
+import { InventoryMovement } from "../src/models/InventoryMovement.js";
 import orderRoutes from "../src/routes/orderRoutes.js";
 import paymentRoutes from "../src/routes/paymentRoutes.js";
+import productRoutes from "../src/routes/productRoutes.js";
 import settingsRoutes from "../src/routes/settingsRoutes.js";
+import { reserveInventory } from "../src/services/inventory.js";
 import {
   clearTestDB,
   disconnectTestDB,
@@ -40,6 +43,7 @@ function createTestApp() {
   app.use(express.json());
   app.use("/api/orders", orderRoutes);
   app.use("/api/payments", paymentRoutes);
+  app.use("/api/products", productRoutes);
   app.use("/api/settings", settingsRoutes);
   return app;
 }
@@ -109,6 +113,21 @@ async function createTestOrderViaAPI(
   return req.send(body);
 }
 
+// Use a future business-hour slot (Asia/Kolkata) so date fixtures remain valid.
+function futureBusinessHourSlot(): { date: string; time: string } {
+  const IST_OFFSET_MS = 5 * 60 * 60 * 1000 + 30 * 60 * 1000;
+  const utcNow = new Date();
+  // 2 days ahead is safely in the future; 10:00 AM-12:00 PM is within business hours every day.
+  const futureIstMs = utcNow.getTime() + IST_OFFSET_MS + 2 * 24 * 60 * 60 * 1000;
+  const futureDate = new Date(futureIstMs);
+  const y = futureDate.getUTCFullYear();
+  const m = String(futureDate.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(futureDate.getUTCDate()).padStart(2, "0");
+  return { date: `${y}-${m}-${d}`, time: "10:00 AM - 12:00 PM" };
+}
+
+const FUTURE_SLOT = futureBusinessHourSlot();
+
 const baseDeliveryBody = {
   customerName: "Test Customer",
   email: `ftcustomer-${Date.now()}@example.com`,
@@ -119,8 +138,8 @@ const baseDeliveryBody = {
     city: "Test City",
     pincode: "600001",
   },
-  scheduledDate: "2026-12-01",
-  scheduledTime: "10:00 AM - 12:00 PM",
+  scheduledDate: FUTURE_SLOT.date,
+  scheduledTime: FUTURE_SLOT.time,
   paymentMethod: "COD" as const,
   items: [
     {
@@ -137,8 +156,8 @@ const basePickupBody = {
   email: `ftcustomer-${Date.now()}@example.com`,
   phone: "9876543210",
   fulfillmentType: "PICKUP" as const,
-  scheduledDate: "2026-12-01",
-  scheduledTime: "10:00 AM - 12:00 PM",
+  scheduledDate: FUTURE_SLOT.date,
+  scheduledTime: FUTURE_SLOT.time,
   paymentMethod: "COD" as const,
   items: [
     {
@@ -259,6 +278,226 @@ describe("Fulfillment & PAY_AT_STORE", () => {
     });
   });
 
+  describe("Customer order cancellation", () => {
+    it("requires authentication", async () => {
+      const response = await request(app)
+        .post("/api/orders/SV-CANCEL-UNAUTH/cancel");
+      expect(response.status).toBe(401);
+    });
+
+    it("allows an owning customer to cancel a reserved order and restores stock", async () => {
+      const user = await createTestUser();
+      const product = await createTestProduct({ stock: 10 });
+      await Product.findByIdAndUpdate(product._id, { $inc: { stock: -1 } });
+      const order = await Order.create({
+        orderNumber: makeOrderNumber(),
+        idempotencyKey: `cancel-${Date.now()}`,
+        idempotencyHash: "hash",
+        userId: user._id,
+        customer: { name: "Test", email: user.email, phone: "9876543210" },
+        customerName: "Test",
+        phone: "9876543210",
+        fulfillmentType: "PICKUP",
+        scheduledDate: FUTURE_SLOT.date,
+        scheduledTime: FUTURE_SLOT.time,
+        paymentMethod: "COD",
+        paymentStatus: "PENDING",
+        inventoryStatus: "RESERVED",
+        orderStatus: "PLACED",
+        items: [{
+          productId: product._id,
+          productName: product.name,
+          variantId: "default",
+          quantity: 1,
+          unitPrice: 100,
+          itemTotal: 100,
+          totalPrice: 100,
+        }],
+        subtotal: 100,
+        deliveryFee: 0,
+        totalAmount: 100,
+      } as any);
+
+      const token = makeCustomerToken(user._id.toString());
+      const response = await request(app)
+        .post(`/api/orders/${order.orderNumber}/cancel`)
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(response.status).toBe(200);
+      expect(response.body.order.orderStatus).toBe("CANCELLED");
+      expect(response.body.order.inventoryStatus).toBe("RELEASED");
+
+      const updated = await Order.findById(order._id).lean();
+      expect(updated?.orderStatus).toBe("CANCELLED");
+      expect(updated?.inventoryStatus).toBe("RELEASED");
+      const restoredProduct = await Product.findById(product._id).lean();
+      expect(restoredProduct?.stock).toBe(10);
+    });
+
+    it("does not allow an unrelated customer or a terminal order to cancel", async () => {
+      const owner = await createTestUser();
+      const attacker = await createTestUser();
+      const product = await createTestProduct();
+      const activeOrder = await Order.create({
+        orderNumber: makeOrderNumber(),
+        idempotencyKey: `cancel-owner-${Date.now()}`,
+        idempotencyHash: "hash",
+        userId: owner._id,
+        customerName: "Owner",
+        phone: "9876543210",
+        fulfillmentType: "PICKUP",
+        scheduledDate: FUTURE_SLOT.date,
+        scheduledTime: FUTURE_SLOT.time,
+        paymentMethod: "COD",
+        paymentStatus: "PENDING",
+        inventoryStatus: "RESERVED",
+        orderStatus: "PLACED",
+        items: [{
+          productId: product._id,
+          productName: product.name,
+          variantId: "default",
+          quantity: 1,
+          unitPrice: 100,
+          itemTotal: 100,
+          totalPrice: 100,
+        }],
+        subtotal: 100,
+        deliveryFee: 0,
+        totalAmount: 100,
+      } as any);
+
+      const attackerResponse = await request(app)
+        .post(`/api/orders/${activeOrder.orderNumber}/cancel`)
+        .set("Authorization", `Bearer ${makeCustomerToken(attacker._id.toString())}`);
+      expect(attackerResponse.status).toBe(404);
+
+      await Order.findByIdAndUpdate(activeOrder._id, { orderStatus: "DELIVERED" });
+      const ownerResponse = await request(app)
+        .post(`/api/orders/${activeOrder.orderNumber}/cancel`)
+        .set("Authorization", `Bearer ${makeCustomerToken(owner._id.toString())}`);
+      expect(ownerResponse.status).toBe(409);
+      expect(ownerResponse.body.message).toContain("can no longer");
+    });
+
+    it("marks a paid cancellation for manual refund reconciliation", async () => {
+      const user = await createTestUser();
+      const product = await createTestProduct();
+      const order = await Order.create({
+        orderNumber: makeOrderNumber(),
+        idempotencyKey: `cancel-paid-${Date.now()}`,
+        idempotencyHash: "hash",
+        userId: user._id,
+        customerName: "Paid Customer",
+        phone: "9876543210",
+        fulfillmentType: "PICKUP",
+        scheduledDate: FUTURE_SLOT.date,
+        scheduledTime: FUTURE_SLOT.time,
+        paymentMethod: "ONLINE",
+        paymentStatus: "PAID",
+        inventoryStatus: "COMMITTED",
+        orderStatus: "CONFIRMED",
+        items: [{
+          productId: product._id,
+          productName: product.name,
+          variantId: "default",
+          quantity: 1,
+          unitPrice: 100,
+          itemTotal: 100,
+          totalPrice: 100,
+        }],
+        subtotal: 100,
+        deliveryFee: 0,
+        totalAmount: 100,
+      } as any);
+
+      const response = await request(app)
+        .post(`/api/orders/${order.orderNumber}/cancel`)
+        .set("Authorization", `Bearer ${makeCustomerToken(user._id.toString())}`);
+
+      expect(response.status).toBe(200);
+      expect(response.body.order.reconciliationStatus).toBe("REVIEW_REQUIRED");
+      const updated = await Order.findById(order._id).lean();
+      expect(updated?.orderStatus).toBe("CANCELLED");
+      expect(updated?.reconciliationReason).toContain("customer");
+    });
+  });
+
+  describe("Admin inventory adjustments during reservations", () => {
+    it("adjusts available stock and records the delta without changing an active reservation", async () => {
+      const product = await createTestProduct({ stock: 10 });
+      const order = await Order.create({
+        orderNumber: makeOrderNumber(),
+        idempotencyKey: `active-reservation-${Date.now()}`,
+        idempotencyHash: "hash",
+        customerName: "Reserved Customer",
+        phone: "9876543210",
+        fulfillmentType: "PICKUP",
+        scheduledDate: FUTURE_SLOT.date,
+        scheduledTime: FUTURE_SLOT.time,
+        paymentMethod: "ONLINE",
+        paymentStatus: "PENDING",
+        inventoryStatus: "RESERVED",
+        orderStatus: "PLACED",
+        items: [{
+          productId: product._id,
+          productName: product.name,
+          variantId: "default",
+          quantity: 1,
+          unitPrice: product.price,
+          itemTotal: product.price,
+          totalPrice: product.price,
+        }],
+        subtotal: product.price,
+        deliveryFee: 0,
+        totalAmount: product.price,
+      } as any);
+
+      const session = await mongoose.startSession();
+      try {
+        await session.withTransaction(() =>
+          reserveInventory(
+            session,
+            [{ productId: product._id, quantity: 1 }],
+            order._id,
+          ),
+        );
+      } finally {
+        await session.endSession();
+      }
+
+      const admin = await Admin.findOne({ username: "testadmin" });
+      const response = await request(app)
+        .patch(`/api/products/${product._id}`)
+        .set("Authorization", `Bearer ${makeAdminToken(admin!._id.toString())}`)
+        .send({ stock: 6, stockAdjustmentReason: "Cycle count during reservation" });
+
+      expect(response.status).toBe(200);
+      expect((await Product.findById(product._id).lean())?.stock).toBe(6);
+      const unchangedOrder = await Order.findById(order._id).lean();
+      expect(unchangedOrder?.paymentStatus).toBe("PENDING");
+      expect(unchangedOrder?.inventoryStatus).toBe("RESERVED");
+      expect(unchangedOrder?.orderStatus).toBe("PLACED");
+
+      const movements = await InventoryMovement.find({ productId: product._id })
+        .lean();
+      expect(movements).toHaveLength(2);
+      expect(movements.find((movement) => movement.reason === "ORDER_RESERVATION")).toMatchObject({
+        reason: "ORDER_RESERVATION",
+        relatedOrderId: order._id,
+        quantityChange: -1,
+        previousStock: 10,
+        newStock: 9,
+      });
+      expect(movements.find((movement) => movement.reason === "MANUAL_ADJUSTMENT")).toMatchObject({
+        reason: "MANUAL_ADJUSTMENT",
+        quantityChange: -3,
+        previousStock: 9,
+        newStock: 6,
+        adjustmentReason: "Cycle count during reservation",
+      });
+    });
+  });
+
   describe("Status transitions", () => {
     let pickupOrder: any;
     let deliveryOrder: any;
@@ -278,8 +517,8 @@ describe("Fulfillment & PAY_AT_STORE", () => {
         customerName: "T",
         phone: "9876543210",
         fulfillmentType: "PICKUP",
-        scheduledDate: "2026-12-01",
-        scheduledTime: "10:00 AM - 12:00 PM",
+        scheduledDate: FUTURE_SLOT.date,
+        scheduledTime: FUTURE_SLOT.time,
         paymentMethod: "COD",
         paymentStatus: "PENDING",
         inventoryStatus: "RESERVED",
@@ -309,8 +548,8 @@ describe("Fulfillment & PAY_AT_STORE", () => {
         phone: "9876543210",
         fulfillmentType: "DELIVERY",
         address: { addressLine: "123 St", city: "City", pincode: "600001" },
-        scheduledDate: "2026-12-01",
-        scheduledTime: "10:00 AM - 12:00 PM",
+        scheduledDate: FUTURE_SLOT.date,
+        scheduledTime: FUTURE_SLOT.time,
         paymentMethod: "COD",
         paymentStatus: "PENDING",
         inventoryStatus: "RESERVED",
@@ -480,8 +719,8 @@ describe("Fulfillment & PAY_AT_STORE", () => {
         customerName: "T",
         phone: "9876543210",
         fulfillmentType: "PICKUP",
-        scheduledDate: "2026-12-01",
-        scheduledTime: "10:00 AM - 12:00 PM",
+        scheduledDate: FUTURE_SLOT.date,
+        scheduledTime: FUTURE_SLOT.time,
         paymentMethod: "COD",
         paymentStatus: "PENDING",
         inventoryStatus: "RESERVED",
@@ -587,8 +826,8 @@ describe("Fulfillment & PAY_AT_STORE", () => {
         customerName: "T",
         phone: "9876543210",
         fulfillmentType: "PICKUP",
-        scheduledDate: "2026-12-01",
-        scheduledTime: "10:00 AM - 12:00 PM",
+        scheduledDate: FUTURE_SLOT.date,
+        scheduledTime: FUTURE_SLOT.time,
         paymentMethod: "PAY_AT_STORE",
         paymentStatus: "PENDING",
         inventoryStatus: "RESERVED",
@@ -627,8 +866,8 @@ describe("Fulfillment & PAY_AT_STORE", () => {
         customerName: "T",
         phone: "9876543210",
         fulfillmentType: "PICKUP",
-        scheduledDate: "2026-12-01",
-        scheduledTime: "10:00 AM - 12:00 PM",
+        scheduledDate: FUTURE_SLOT.date,
+        scheduledTime: FUTURE_SLOT.time,
         paymentMethod: "PAY_AT_STORE",
         paymentStatus: "PENDING",
         inventoryStatus: "RESERVED",
@@ -675,8 +914,8 @@ describe("Fulfillment & PAY_AT_STORE", () => {
         customerName: "T",
         phone: "9876543210",
         fulfillmentType: "PICKUP",
-        scheduledDate: "2026-12-01",
-        scheduledTime: "10:00 AM - 12:00 PM",
+        scheduledDate: FUTURE_SLOT.date,
+        scheduledTime: FUTURE_SLOT.time,
         paymentMethod: "PAY_AT_STORE",
         paymentStatus: "PENDING",
         inventoryStatus: "RESERVED",
@@ -726,8 +965,8 @@ describe("Fulfillment & PAY_AT_STORE", () => {
         customerName: "T",
         phone: "9876543210",
         fulfillmentType: "PICKUP",
-        scheduledDate: "2026-12-01",
-        scheduledTime: "10:00 AM - 12:00 PM",
+        scheduledDate: FUTURE_SLOT.date,
+        scheduledTime: FUTURE_SLOT.time,
         paymentMethod: "COD",
         paymentStatus: "PENDING",
         inventoryStatus: "RESERVED",

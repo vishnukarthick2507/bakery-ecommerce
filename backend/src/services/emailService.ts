@@ -1,6 +1,7 @@
 import { OTP_EXPIRY_MINUTES } from "./otpService.js";
 import { z } from "zod";
 import { isUatExternalSideEffectsBlocked } from "../config/uatSafeMode.js";
+import { isStagingExternalSideEffectsBlocked } from "../config/stagingSafeMode.js";
 import { logUatSuppressed } from "./uatSafetyLog.js";
 import { isExternalEmailDeliveryBlocked } from "../config/emailDeliverySafety.js";
 
@@ -70,6 +71,10 @@ type BrevoSendResult = {
   suppressed: boolean;
   exception?: boolean;
 };
+
+export type EmailDeliveryResult =
+  | { ok: true; suppressed?: false }
+  | { ok: false; reason: "suppressed" | "not_configured" | "provider_rejected" | "ambiguous" };
 
 export function emitEmailSuppressionDiagnostic(context: string): void {
   try {
@@ -223,19 +228,19 @@ export async function sendOtpEmail(
   to: string,
   otp: string,
   purpose: "LOGIN" | "REGISTER" | "AUTH" | "GUEST_CHECKOUT" | "PASSWORD_RESET" = "LOGIN",
-): Promise<boolean> {
-  if (isUatExternalSideEffectsBlocked()) {
+): Promise<EmailDeliveryResult> {
+  if (isUatExternalSideEffectsBlocked() || isStagingExternalSideEffectsBlocked()) {
     logUatSuppressed("email.otp", { purpose });
     // Suppressed (not delivered to provider). Return non-success so callers do not
     // treat as successful external delivery; UAT-aware callers may proceed safely.
-    return false;
+    return { ok: false, reason: "suppressed" };
   }
 
   if (!isBrevoConfigured()) {
     console.error(
       "OTP email delivery failed: Brevo API is not configured. Set BREVO_API_KEY env var.",
     );
-    return false;
+    return { ok: false, reason: "not_configured" };
   }
 
   const { from, fromName } = getBrevoConfig();
@@ -254,15 +259,19 @@ export async function sendOtpEmail(
   );
 
   if (result.suppressed) {
-    return false;
+    return { ok: false, reason: "suppressed" };
   }
 
   if (!result.ok) {
+    if (result.exception) {
+      console.error("OTP email delivery outcome ambiguous: provider call failed after invocation.");
+      return { ok: false, reason: "ambiguous" };
+    }
     console.error("OTP email delivery failed: Brevo API did not accept the message.");
-    return false;
+    return { ok: false, reason: "provider_rejected" };
   }
 
-  return true;
+  return { ok: true };
 }
 type AdminLoginAlertInput = {
   username: string;
@@ -528,7 +537,7 @@ async function sendTransformedAdminLoginAlert(
  */
 export async function sendAdminLoginAlert(input: AdminLoginAlertInput): Promise<boolean> {
   try {
-    if (isUatExternalSideEffectsBlocked()) {
+    if (isUatExternalSideEffectsBlocked() || isStagingExternalSideEffectsBlocked()) {
       // Gating/diagnostics are orchestrated by sendAdminLoginAlertOnce for event-scoped flows.
       return false;
     }
@@ -577,7 +586,7 @@ export async function sendAdminLoginAlertOnce(
     });
     purgeAdminLoginAlertClaims(now);
 
-    if (isUatExternalSideEffectsBlocked()) {
+    if (isUatExternalSideEffectsBlocked() || isStagingExternalSideEffectsBlocked()) {
       emitAdminLoginAlertDiagnostic("uat_suppressed", "uat_safe_mode");
       return false;
     }
@@ -650,7 +659,7 @@ const CUSTOMER_ORDER_EMAIL_DEDUPE_MS = 15 * 60 * 1000;
 export async function sendCustomerOrderEmailOnce(
   input: CustomerOrderEmailInput,
 ): Promise<boolean> {
-  if (isUatExternalSideEffectsBlocked()) {
+  if (isUatExternalSideEffectsBlocked() || isStagingExternalSideEffectsBlocked()) {
     logUatSuppressed("email.customer_order", { event: input.event });
     return false;
   }
@@ -714,7 +723,7 @@ export async function sendRescheduleExpiryAlert(input: {
   proposedSlot: Date;
   expiresAt: Date;
 }): Promise<boolean> {
-  if (isUatExternalSideEffectsBlocked()) {
+  if (isUatExternalSideEffectsBlocked() || isStagingExternalSideEffectsBlocked()) {
     logUatSuppressed("email.reschedule_expiry_alert");
     return false;
   }

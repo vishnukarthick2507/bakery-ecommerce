@@ -164,3 +164,80 @@ export const optionalCustomerAuth = (
 ): void => {
   void resolveCustomerToken(req, res, false, next);
 };
+
+export const optionalAdminOrCustomerAuth = (
+  req: AuthRequest,
+  res: Response,
+  next: NextFunction,
+): void => {
+  void (async () => {
+    const authHeader = req.headers.authorization;
+    const bearerToken =
+      authHeader && authHeader.startsWith("Bearer ")
+        ? authHeader.substring(7)
+        : null;
+    const token =
+      bearerToken ??
+      req.cookies?.["admin-token"] ??
+      req.cookies?.["customer-token"] ??
+      null;
+
+    if (!token) {
+      next();
+      return;
+    }
+
+    try {
+      const decoded = jwt.verify(token, getJwtSecret()) as {
+        adminId?: string;
+        customerId?: string;
+        accountType?: string;
+        tokenVersion?: number;
+      };
+
+      if (decoded.adminId) {
+        const admin = await Admin.findById(decoded.adminId).lean();
+        if (
+          !admin ||
+          (decoded.tokenVersion ?? 0) !== (admin.tokenVersion ?? 0)
+        ) {
+          res.status(401).json({ message: "Invalid or expired token" });
+          return;
+        }
+        req.admin = {
+          id: admin._id.toString(),
+          username: admin.username,
+          role: admin.role,
+        };
+        next();
+        return;
+      }
+
+      if (decoded.accountType === "CUSTOMER" && decoded.customerId) {
+        const customer = await User.findById(decoded.customerId)
+          .select("name email phone active +tokenVersion")
+          .lean();
+        if (
+          !customer ||
+          !customer.active ||
+          (decoded.tokenVersion ?? 0) !== (customer.tokenVersion ?? 0)
+        ) {
+          res.status(401).json({ message: "Invalid or expired customer token" });
+          return;
+        }
+        req.customer = {
+          id: customer._id.toString(),
+          name: customer.name,
+          email: customer.email,
+          phone: customer.phone ?? "",
+        };
+        next();
+        return;
+      }
+
+      res.status(401).json({ message: "Invalid or expired token" });
+    } catch {
+      res.status(401).json({ message: "Invalid or expired token" });
+    }
+  })();
+};

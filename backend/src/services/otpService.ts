@@ -106,9 +106,11 @@ export async function createOtpSession(
   const otpHash = hashOtp(resolvedOtp, salt);
   const expiresAt = new Date(Date.now() + OTP_EXPIRY_MS);
 
-  // Invalidate any existing unconsumed OTP sessions for this identifier
+  // Invalidate existing unconsumed OTP sessions for this identifier+purpose only.
+  // Purpose-scoped invalidation avoids cross-purpose side effects (e.g. password-reset
+  // delivery retries invalidating unrelated in-progress OTP flows for the same email).
   await OtpSession.updateMany(
-    { identifier, consumed: false },
+    { identifier: identifier.toLowerCase().trim(), purpose, consumed: false },
     { consumed: true }
   );
 

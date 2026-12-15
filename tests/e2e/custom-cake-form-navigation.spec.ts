@@ -1,12 +1,10 @@
 
-import { test, expect } from '@playwright/test';
+import { test, expect } from './fixtures';
 
 test.describe('Custom cake 5-step form navigation', () => {
   test.setTimeout(180_000);
 
   test('validates steps, navigates forward/back, preserves data, and prevents duplicate submit', async ({ page }) => {
-    await page.goto('/custom-cake', { waitUntil: 'load' });
-
     // Intercept the custom cake API for this frontend-only test.
     let submitCount = 0;
 
@@ -33,14 +31,21 @@ test.describe('Custom cake 5-step form navigation', () => {
       });
     });
 
+    await page.goto('/custom-cake', { waitUntil: 'load' });
+
     // Step 1: Your details
     await expect(
       page.getByRole('heading', { name: /Your details/i })
     ).toBeVisible();
+    // Readiness gate: wait for page load/network to settle before interacting with controlled React inputs.
+    await page.waitForLoadState('networkidle');
 
     await page.getByRole('button', { name: /^Continue$/i }).click();
 
     // Required-field validation should prevent navigation.
+    await expect(
+      page.getByText('Please correct the highlighted fields to continue.')
+    ).toBeVisible();
     await expect(
       page.getByRole('heading', { name: /Your details/i })
     ).toBeVisible();

@@ -4,17 +4,39 @@ import {
   getUatSafeModeStartupErrorMessage,
   isUatSafeModeEnabled,
 } from "./uatSafeMode.js";
+import {
+  assertStagingSafeModeMongoTarget,
+  isStagingSafeModeEnabled,
+} from "./stagingSafeMode.js";
+import { logger } from "../lib/logger.js";
 
-export const connectDB = async (): Promise<void> => {
+/**
+ * Connect to MongoDB. Normal mode degrades safely (no process.exit) so the
+ * HTTP server can stay up and /health can report disconnected state.
+ * In UAT_SAFE_MODE or STAGING_SAFE_MODE, target validation/connection safety
+ * is enforced and failures throw a redacted-safe error for the caller to handle.
+ */
+export async function connectDB(): Promise<boolean> {
+  // Resolve both safety flags once, before the guarded block. If a value is
+  // invalid, that error propagates unchanged and can never replace the
+  // original database error raised further below.
+  const uatSafeMode = isUatSafeModeEnabled();
+  const stagingSafeMode = isStagingSafeModeEnabled();
+
   try {
     const mongoURI = process.env.MONGODB_URI;
 
-    if (isUatSafeModeEnabled()) {
+    if (uatSafeMode) {
       assertUatSafeModeMongoTarget(mongoURI);
     }
 
+    if (stagingSafeMode) {
+      assertStagingSafeModeMongoTarget(mongoURI);
+    }
+
     if (!mongoURI) {
-      throw new Error("MONGODB_URI is not defined in .env");
+      logger.error("Database connection skipped: MONGODB_URI is not configured.");
+      return false;
     }
 
     await mongoose.connect(mongoURI, {
@@ -22,21 +44,22 @@ export const connectDB = async (): Promise<void> => {
       connectTimeoutMS: 10000,
     });
 
-    console.log("MongoDB connected successfully");
+    logger.info("MongoDB connected successfully");
+    return true;
   } catch (error) {
-    console.error(
-      "MongoDB connection failed:",
-      isUatSafeModeEnabled()
-        ? getUatSafeModeStartupErrorMessage(error)
-        : error instanceof Error
-          ? error.message
-          : error,
-    );
-    if (!isUatSafeModeEnabled()) {
-      console.error(
-        "Check that MONGODB_URI in backend/.env is correct and that this machine's IP is allowed in MongoDB Atlas (Network Access).",
-      );
+    if (uatSafeMode || stagingSafeMode) {
+      // Keep the redacted message and keep the original error as the cause for
+      // in-process diagnostics. Callers log only the message.
+      const redacted = new Error(getUatSafeModeStartupErrorMessage(error));
+      redacted.cause = error;
+      throw redacted;
     }
-    process.exit(1);
+
+    logger.error(
+      "Database connection failed: " +
+        (error instanceof Error ? error.message : String(error)) +
+        ". Check MONGODB_URI and MongoDB Atlas Network Access. The HTTP server will keep running in degraded mode.",
+    );
+    return false;
   }
-};
+}

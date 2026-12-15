@@ -688,7 +688,7 @@ export function CustomCakeForm() {
                 id="cc-instructions"
                 value={form.instructions}
                 onChange={(e) => update('instructions', e.target.value)}
-                placeholder="Eggless, less sugar, delivery before 5 PMâ€¦"
+                placeholder="Eggless, less sugar, delivery before 5 PM…"
                 rows={4}
                 className={`${fieldErrorClass(false)} resize-none`}
               />
@@ -766,7 +766,7 @@ export function CustomCakeForm() {
                     disabled={referenceUploading}
                     className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-60"
                   >
-                    {referenceUploading ? 'Uploadingâ€¦' : 'Upload to Cloudinary'}
+                    {referenceUploading ? 'Uploading…' : 'Upload to Cloudinary'}
                   </button>
                 </div>
               )}
@@ -796,7 +796,7 @@ export function CustomCakeForm() {
                 type="url"
                 value={form.referenceImageUrl}
                 onChange={(e) => update('referenceImageUrl', e.target.value)}
-                placeholder="https://â€¦"
+                placeholder="https://…"
                 className={fieldErrorClass(Boolean(fieldErrors.referenceImageUrl))}
               />
               <p className="mt-1 text-xs text-muted-foreground">
@@ -915,7 +915,7 @@ export function CustomCakeForm() {
                 disabled={submitting}
                 className="inline-flex items-center gap-2 rounded-lg bg-primary px-6 py-3 font-medium text-primary-foreground hover:opacity-90 disabled:opacity-60"
               >
-                {submitting ? 'Submittingâ€¦' : 'Submit Request'}
+                {submitting ? 'Submitting…' : 'Submit Request'}
               </button>
             </div>
           </section>

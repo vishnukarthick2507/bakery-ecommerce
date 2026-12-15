@@ -12,6 +12,8 @@ import { Admin } from "../src/models/Admin.js";
 import { Order } from "../src/models/Order.js";
 import customCakeRoutes from "../src/routes/customCakeRoutes.js";
 import { csrfProtection } from "../src/middleware/csrf.js";
+import { createCustomCakeRequestLimiter } from "../src/middleware/rateLimit.js";
+import { ipKeyGenerator } from "express-rate-limit";
 import { clearTestDB, disconnectTestDB } from "./testDatabase.js";
 
 process.env.JWT_SECRET = "test-jwt-secret-that-is-at-least-32-chars-long";
@@ -122,6 +124,44 @@ describe("Custom Cake Proposal Workflow", () => {
       await mongoServer.stop();
       mongoServer = undefined;
     }
+  });
+
+  describe("Custom cake request detail authorization", () => {
+    it("allows an authenticated admin to read a custom cake request", async () => {
+      const admin = await Admin.findOne({ username: "testadmin" });
+      const requestDocument = await createTestCustomCakeRequest();
+      const adminToken = makeAdminToken(admin!._id.toString());
+
+      const response = await supertestRequest(app)
+        .get(`/api/custom-cake-requests/${requestDocument._id}`)
+        .set("Authorization", `Bearer ${adminToken}`);
+
+      expect(response.status).toBe(200);
+      expect(response.body.request.referenceNumber).toBe(requestDocument.referenceNumber);
+    });
+
+    it("allows an owning customer and rejects an unrelated customer", async () => {
+      const owner = await createTestCustomer();
+      const unrelated = await createTestCustomer();
+      const ownerPhone = owner.phone ?? "9840912345";
+      const requestDocument = await createTestCustomCakeRequest(
+        owner._id.toString(),
+        ownerPhone,
+      );
+      const ownerToken = makeCustomerToken(owner._id.toString());
+      const unrelatedToken = makeCustomerToken(unrelated._id.toString());
+
+      const ownerResponse = await supertestRequest(app)
+        .get(`/api/custom-cake-requests/${requestDocument._id}`)
+        .set("Authorization", `Bearer ${ownerToken}`);
+      expect(ownerResponse.status).toBe(200);
+
+      const unrelatedResponse = await supertestRequest(app)
+        .get(`/api/custom-cake-requests/${requestDocument._id}`)
+        .set("Authorization", `Bearer ${unrelatedToken}`);
+      expect(unrelatedResponse.status).toBe(403);
+      expect(unrelatedResponse.body.message).toContain("not authorized");
+    });
   });
 
   describe("Admin propose proposal", () => {
@@ -244,6 +284,24 @@ describe("Custom Cake Proposal Workflow", () => {
 
       expect(response.status).toBe(400);
       expect(response.body.message).toContain("future");
+    });
+
+    it("admin cannot propose a calendar-impossible delivery date", async () => {
+      const request = await createTestCustomCakeRequest();
+      const response = await supertestRequest(app)
+        .patch(`/api/custom-cake-requests/${request._id}/propose`)
+        .set("Authorization", `Bearer ${adminToken}`)
+        .send({
+          proposedPrice: 1250,
+          proposedDeliveryDate: "2028-02-31",
+          proposedDeliveryTime: "2:00 PM - 4:00 PM",
+        });
+
+      expect(response.status).toBe(400);
+      expect(response.body.message).toBe("Invalid delivery date");
+      const unchanged = await CustomCakeRequest.findById(request._id).lean();
+      expect(unchanged?.status).toBe("PENDING");
+      expect(unchanged?.proposedPrice).toBeNull();
     });
 
     it("unauthenticated admin cannot propose", async () => {
@@ -852,5 +910,309 @@ describe("Custom Cake Proposal Workflow", () => {
     });
   });
 
+  describe("Custom cake reference image URL validation (H-002)", () => {
+    it("accepts empty referenceImageUrl and valid configured-cloud URL; rejects external URL", async () => {
+      process.env.CLOUDINARY_CLOUD_NAME = "testcloud";
+      process.env.CLOUDINARY_API_KEY = "testkey123";
+      process.env.CLOUDINARY_API_SECRET = "testsecret456";
+
+      const emptyRes = await supertestRequest(app)
+        .post("/api/custom-cake-requests")
+        .send({
+          name: "Test User",
+          phone: "9000000001",
+          flavour: "Vanilla",
+          weight: "1 kg",
+          theme: "Simple",
+          referenceImageUrl: "",
+        });
+      expect(emptyRes.status).toBe(201);
+
+      const validRes = await supertestRequest(app)
+        .post("/api/custom-cake-requests")
+        .send({
+          name: "Test User",
+          phone: "9000000002",
+          flavour: "Vanilla",
+          weight: "1 kg",
+          theme: "Simple",
+          referenceImageUrl:
+            "https://res.cloudinary.com/testcloud/image/upload/v1/sv-bakery/custom-cakes/ref.jpg",
+        });
+      expect(validRes.status).toBe(201);
+
+      const badRes = await supertestRequest(app)
+        .post("/api/custom-cake-requests")
+        .send({
+          name: "Test User",
+          phone: "9000000003",
+          flavour: "Vanilla",
+          weight: "1 kg",
+          theme: "Simple",
+          referenceImageUrl: "https://example.com/ref.jpg",
+        });
+      expect(badRes.status).toBe(400);
+    });
+  });
+
+  describe("Custom cake account ownership (S-2)", () => {
+    async function createAccount(phone: string | undefined, label: string) {
+      return User.create({
+        name: `${label} Customer`,
+        email: `${label}-${Date.now()}-${Math.random().toString(36).slice(2)}@example.com`,
+        ...(phone ? { phone } : {}),
+        passwordHash: await require("bcryptjs").hash("Password123", 10),
+        active: true,
+        tokenVersion: 0,
+      } as any);
+    }
+
+    beforeEach(async () => {
+      await createCustomCakeRequestLimiter.resetKey(
+        ipKeyGenerator("127.0.0.1") ?? "127.0.0.1",
+      );
+    });
+
+    function submitRequest(token: string | null, body: Record<string, unknown>) {
+      let req = supertestRequest(app).post("/api/custom-cake-requests");
+      if (token) req = req.set("Authorization", `Bearer ${token}`);
+      return req.send(body);
+    }
+
+    it("links an authenticated submission to the account and ignores a client-supplied userId", async () => {
+      const owner = await createAccount("9840912301", "owner");
+      const other = await createAccount("9840912302", "other");
+      const ownerToken = makeCustomerToken(owner._id.toString());
+
+      const response = await submitRequest(ownerToken, {
+        name: "Owner Customer",
+        phone: "9840912301",
+        flavour: "Vanilla",
+        weight: "1 kg",
+        theme: "Simple",
+        userId: other._id.toString(),
+      });
+
+      expect(response.status).toBe(201);
+
+      const stored = await CustomCakeRequest.findById(response.body.request.id).lean();
+      expect(stored?.userId?.toString()).toBe(owner._id.toString());
+      expect(stored?.userId?.toString()).not.toBe(other._id.toString());
+    });
+
+    it("keeps guest submissions unlinked", async () => {
+      const response = await submitRequest(null, {
+        name: "Guest Customer",
+        phone: "9840912303",
+        flavour: "Vanilla",
+        weight: "1 kg",
+        theme: "Simple",
+      });
+
+      expect(response.status).toBe(201);
+
+      const stored = await CustomCakeRequest.findById(response.body.request.id).lean();
+      expect(stored?.userId ?? null).toBeNull();
+    });
+
+    it("lists own requests and legacy guest requests only", async () => {
+      const victim = await createAccount("9840912311", "victim");
+      const attacker = await createAccount("9840912311", "attacker");
+
+      const ownLinked = await createTestCustomCakeRequest(
+        victim._id.toString(),
+        "9840912311",
+      );
+      const ownLinkedOtherPhone = await createTestCustomCakeRequest(
+        victim._id.toString(),
+        "9840912399",
+      );
+      const ownLegacyGuest = await createTestCustomCakeRequest(undefined, "9840912311");
+      const attackerLinked = await createTestCustomCakeRequest(
+        attacker._id.toString(),
+        "9840912311",
+      );
+
+      const response = await supertestRequest(app)
+        .get("/api/custom-cake-requests/my")
+        .set("Authorization", `Bearer ${makeCustomerToken(victim._id.toString())}`);
+
+      expect(response.status).toBe(200);
+
+      const references: string[] = response.body.requests.map(
+        (request: { referenceNumber: string }) => request.referenceNumber,
+      );
+
+      expect(references).toContain(ownLinked.referenceNumber);
+      expect(references).toContain(ownLinkedOtherPhone.referenceNumber);
+      expect(references).toContain(ownLegacyGuest.referenceNumber);
+      expect(references).not.toContain(attackerLinked.referenceNumber);
+      expect(references).toHaveLength(3);
+    });
+
+    it("does not let a same-phone account read an account-linked request", async () => {
+      const victim = await createAccount("9840912321", "victim");
+      const attacker = await createAccount("9840912321", "attacker");
+      const linked = await createTestCustomCakeRequest(
+        victim._id.toString(),
+        "9840912321",
+      );
+
+      const attackerResponse = await supertestRequest(app)
+        .get(`/api/custom-cake-requests/${linked._id}`)
+        .set("Authorization", `Bearer ${makeCustomerToken(attacker._id.toString())}`);
+
+      expect(attackerResponse.status).toBe(403);
+      expect(attackerResponse.body.request).toBeUndefined();
+
+      const victimResponse = await supertestRequest(app)
+        .get(`/api/custom-cake-requests/${linked._id}`)
+        .set("Authorization", `Bearer ${makeCustomerToken(victim._id.toString())}`);
+
+      expect(victimResponse.status).toBe(200);
+      expect(victimResponse.body.request.referenceNumber).toBe(linked.referenceNumber);
+    });
+
+    it("does not let a same-phone account respond to an account-linked request", async () => {
+      const victim = await createAccount("9840912331", "victim");
+      const attacker = await createAccount("9840912331", "attacker");
+      const linked = await createTestCustomCakeRequest(
+        victim._id.toString(),
+        "9840912331",
+      );
+
+      const admin = await Admin.findOne({ username: "testadmin" });
+      const adminToken = makeAdminToken(admin!._id.toString());
+      const tomorrow = new Date();
+      tomorrow.setDate(tomorrow.getDate() + 1);
+
+      const proposeResponse = await supertestRequest(app)
+        .patch(`/api/custom-cake-requests/${linked._id}/propose`)
+        .set("Authorization", `Bearer ${adminToken}`)
+        .send({
+          proposedPrice: 1100,
+          proposedDeliveryDate: tomorrow.toISOString().split("T")[0],
+          proposedDeliveryTime: "2:00 PM",
+        });
+      expect(proposeResponse.status).toBe(200);
+
+      const attackerResponse = await supertestRequest(app)
+        .patch(`/api/custom-cake-requests/${linked._id}/respond`)
+        .set("Authorization", `Bearer ${makeCustomerToken(attacker._id.toString())}`)
+        .send({ response: "CONFIRMED" });
+
+      expect(attackerResponse.status).toBe(403);
+
+      const unchanged = await CustomCakeRequest.findById(linked._id).lean();
+      expect(unchanged?.customerConfirmed).toBe("PENDING");
+
+      const victimResponse = await supertestRequest(app)
+        .patch(`/api/custom-cake-requests/${linked._id}/respond`)
+        .set("Authorization", `Bearer ${makeCustomerToken(victim._id.toString())}`)
+        .send({ response: "CONFIRMED" });
+
+      expect(victimResponse.status).toBe(200);
+      expect(victimResponse.body.request.customerConfirmed).toBe("CONFIRMED");
+    });
+
+    it("lets a matching phone respond to a legacy guest request", async () => {
+      const customer = await createAccount("9840912341", "legacy");
+      const legacy = await createTestCustomCakeRequest(undefined, "9840912341");
+
+      const admin = await Admin.findOne({ username: "testadmin" });
+      const adminToken = makeAdminToken(admin!._id.toString());
+      const tomorrow = new Date();
+      tomorrow.setDate(tomorrow.getDate() + 1);
+
+      await supertestRequest(app)
+        .patch(`/api/custom-cake-requests/${legacy._id}/propose`)
+        .set("Authorization", `Bearer ${adminToken}`)
+        .send({
+          proposedPrice: 950,
+          proposedDeliveryDate: tomorrow.toISOString().split("T")[0],
+          proposedDeliveryTime: "3:00 PM",
+        });
+
+      const response = await supertestRequest(app)
+        .patch(`/api/custom-cake-requests/${legacy._id}/respond`)
+        .set("Authorization", `Bearer ${makeCustomerToken(customer._id.toString())}`)
+        .send({ response: "DECLINED" });
+
+      expect(response.status).toBe(200);
+      expect(response.body.request.customerConfirmed).toBe("DECLINED");
+    });
+
+    it("still lists account requests when the account has no phone number", async () => {
+      const customer = await createAccount(undefined, "nophone");
+      const linked = await createTestCustomCakeRequest(
+        customer._id.toString(),
+        "9840912351",
+      );
+
+      const response = await supertestRequest(app)
+        .get("/api/custom-cake-requests/my")
+        .set("Authorization", `Bearer ${makeCustomerToken(customer._id.toString())}`);
+
+      expect(response.status).toBe(200);
+      expect(response.body.requests.map((r: { referenceNumber: string }) => r.referenceNumber))
+        .toContain(linked.referenceNumber);
+    });
+
+    it("keeps admin access to every request", async () => {
+      const victim = await createAccount("9840912361", "victim");
+      const attacker = await createAccount("9840912361", "attacker");
+      const linked = await createTestCustomCakeRequest(
+        victim._id.toString(),
+        "9840912361",
+      );
+      const attackerLinked = await createTestCustomCakeRequest(
+        attacker._id.toString(),
+        "9840912361",
+      );
+
+      const admin = await Admin.findOne({ username: "testadmin" });
+      const adminToken = makeAdminToken(admin!._id.toString());
+
+      const listResponse = await supertestRequest(app)
+        .get("/api/custom-cake-requests")
+        .set("Authorization", `Bearer ${adminToken}`);
+      expect(listResponse.status).toBe(200);
+      expect(listResponse.body.requests).toHaveLength(2);
+
+      const detailResponse = await supertestRequest(app)
+        .get(`/api/custom-cake-requests/${linked._id}`)
+        .set("Authorization", `Bearer ${adminToken}`);
+      expect(detailResponse.status).toBe(200);
+      expect(detailResponse.body.request.referenceNumber).toBe(linked.referenceNumber);
+
+      const attackerDetail = await supertestRequest(app)
+        .get(`/api/custom-cake-requests/${attackerLinked._id}`)
+        .set("Authorization", `Bearer ${adminToken}`);
+      expect(attackerDetail.status).toBe(200);
+      expect(attackerDetail.body.request.referenceNumber).toBe(
+        attackerLinked.referenceNumber,
+      );
+    });
+
+    it("rejects an expired customer token on submission and stores nothing", async () => {
+      const customer = await createAccount("9840912371", "expired");
+      const expiredToken = jwt.sign(
+        { customerId: customer._id.toString(), accountType: "CUSTOMER", tokenVersion: 0 },
+        process.env.JWT_SECRET!,
+        { expiresIn: -10 },
+      );
+
+      const response = await submitRequest(expiredToken, {
+        name: "Expired Customer",
+        phone: "9840912371",
+        flavour: "Vanilla",
+        weight: "1 kg",
+        theme: "Simple",
+      });
+
+      expect(response.status).toBe(401);
+      expect(await CustomCakeRequest.countDocuments()).toBe(0);
+    });
+  });
 
 });

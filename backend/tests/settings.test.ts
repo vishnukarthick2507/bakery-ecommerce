@@ -2,10 +2,9 @@ import crypto from "node:crypto";
 import { beforeAll, beforeEach, afterAll, describe, expect, it } from "vitest";
 import request from "supertest";
 import express from "express";
-import { MongoMemoryServer } from "mongodb-memory-server";
-import mongoose from "mongoose";
 import jwt from "jsonwebtoken";
 import bcrypt from "bcryptjs";
+import mongoose from "mongoose";
 
 process.env.JWT_SECRET = "test-secret-that-is-at-least-32-characters-long";
 
@@ -17,10 +16,9 @@ import orderRoutes from "../src/routes/orderRoutes.js";
 import settingsRoutes from "../src/routes/settingsRoutes.js";
 import {
   clearTestDB,
+  connectTestDB,
   disconnectTestDB,
 } from "./testDatabase.js";
-
-let mongoServer: MongoMemoryServer;
 
 function createTestApp() {
   const app = express();
@@ -95,6 +93,21 @@ async function createTestOrderViaAPI(
   return req.send(body);
 }
 
+// Use a future business-hour slot (Asia/Kolkata) so date fixtures remain valid.
+function futureBusinessHourSlot(): { date: string; time: string } {
+  const IST_OFFSET_MS = 5 * 60 * 60 * 1000 + 30 * 60 * 1000;
+  const utcNow = new Date();
+  // 2 days ahead is safely in the future; 10:00 AM-12:00 PM is within business hours every day.
+  const futureIstMs = utcNow.getTime() + IST_OFFSET_MS + 2 * 24 * 60 * 60 * 1000;
+  const futureDate = new Date(futureIstMs);
+  const y = futureDate.getUTCFullYear();
+  const m = String(futureDate.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(futureDate.getUTCDate()).padStart(2, "0");
+  return { date: `${y}-${m}-${d}`, time: "10:00 AM - 12:00 PM" };
+}
+
+const FUTURE_SLOT = futureBusinessHourSlot();
+
 const baseOrderBody = {
   customerName: "Test Customer",
   email: `stcustomer-${Date.now()}@example.com`,
@@ -105,8 +118,8 @@ const baseOrderBody = {
     city: "Test City",
     pincode: "600001",
   },
-  scheduledDate: "2026-12-01",
-  scheduledTime: "10:00 AM - 12:00 PM",
+  scheduledDate: FUTURE_SLOT.date,
+  scheduledTime: FUTURE_SLOT.time,
   paymentMethod: "COD",
   items: [
     {
@@ -119,34 +132,9 @@ const baseOrderBody = {
 };
 
 describe("Settings API", () => {
-  beforeAll(
-    async () => {
-      mongoServer = await MongoMemoryServer.create({
-        instance: {
-          launchTimeout: 60000,
-          args: ["--replSet", "settings-rs"],
-        },
-      });
-      const uri = mongoServer.getUri();
-      await mongoose.connect(uri, { directConnection: true });
-
-      const db = mongoose.connection.db;
-      if (!db) throw new Error("Database connection not established");
-      const adminDb = db.admin();
-      let lastError: unknown;
-      for (let i = 0; i < 10; i++) {
-        try {
-          await adminDb.command({ replSetInitiate: {} });
-          break;
-        } catch (error) {
-          lastError = error;
-          await new Promise((resolve) => setTimeout(resolve, 2000));
-        }
-      }
-      await new Promise((resolve) => setTimeout(resolve, 10000));
-    },
-    120000,
-  );
+  beforeAll(async () => {
+    await connectTestDB();
+  }, 120000);
 
   beforeEach(async () => {
     await clearTestDB();
@@ -158,10 +146,7 @@ describe("Settings API", () => {
   });
 
   afterAll(async () => {
-    await mongoose.disconnect();
-    if (mongoServer) {
-      await mongoServer.stop();
-    }
+    await disconnectTestDB();
   });
 
   describe("GET /api/settings", () => {
@@ -369,8 +354,8 @@ describe("Settings API", () => {
             city: "Test City",
             pincode: "600001",
           },
-          scheduledDate: "2026-12-01",
-          scheduledTime: "10:00 AM - 12:00 PM",
+          scheduledDate: FUTURE_SLOT.date,
+          scheduledTime: FUTURE_SLOT.time,
           paymentMethod: "COD",
           paymentStatus: "PENDING",
           orderStatus: "PLACED",
@@ -579,26 +564,6 @@ describe("Settings API", () => {
   });
 
   describe("Slot fields population (Feature 4)", () => {
-    // Construct a future business-hour date/time in Asia/Kolkata (UTC+5:30).
-    // 10:00 AM–12:00 PM is within business hours for every day of the week.
-    function futureBusinessHourSlot(): {
-      date: string;
-      time: string;
-    } {
-      const IST_OFFSET_MS = 5 * 60 * 60 * 1000 + 30 * 60 * 1000;
-      const utcNow = new Date();
-      const futureIstMs =
-        utcNow.getTime() + IST_OFFSET_MS + 2 * 24 * 60 * 60 * 1000; // 2 days later
-      const futureDate = new Date(futureIstMs);
-      const y = futureDate.getUTCFullYear();
-      const m = String(futureDate.getUTCMonth() + 1).padStart(2, "0");
-      const d = String(futureDate.getUTCDate()).padStart(2, "0");
-      return {
-        date: `${y}-${m}-${d}`,
-        time: "10:00 AM - 12:00 PM",
-      };
-    }
-
     async function createOrderWithSlot(
       overrides: Record<string, unknown> = {},
       userId?: mongoose.Types.ObjectId,
@@ -782,6 +747,9 @@ describe("Settings API", () => {
         active: true,
         tokenVersion: 0,
       });
+      await Order.findByIdAndUpdate(order!._id.toHexString(), {
+        userId: user._id,
+      });
       const customerToken = makeCustomerToken(user._id.toString());
       await request(app)
         .post(`/api/orders/${order!._id.toHexString()}/proposal/accept`)
@@ -830,8 +798,8 @@ describe("Settings API", () => {
             city: "Test City",
             pincode: "600001",
           },
-          scheduledDate: "2026-12-01",
-          scheduledTime: "10:00 AM - 12:00 PM",
+          scheduledDate: FUTURE_SLOT.date,
+          scheduledTime: FUTURE_SLOT.time,
           paymentMethod: "COD",
           paymentStatus: "PENDING",
           orderStatus: "PLACED",

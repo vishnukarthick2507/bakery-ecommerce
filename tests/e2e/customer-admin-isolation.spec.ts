@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { assertNoUnexpectedBrowserRequests, expect, installBrowserNetworkIsolation, test } from './fixtures'
 
 const SYNTHETIC_CUSTOMER = {
   id: 'synthetic-customer-id',
@@ -99,7 +99,8 @@ test.describe('Customer/admin isolation (mocked customer UI session)', () => {
 
 test.describe('Unauthenticated control (supplementary)', () => {
   test('unauthenticated access redirects admin routes and keeps admin login public', async ({ browser }) => {
-    const context = await browser.newContext()
+    const context = await browser.newContext({ serviceWorkers: 'block' })
+    await installBrowserNetworkIsolation(context)
     const page = await context.newPage()
 
     try {
@@ -117,6 +118,7 @@ test.describe('Unauthenticated control (supplementary)', () => {
       await expect(page.getByRole('heading', { name: /admin login/i })).toBeVisible()
       await expect(page.getByRole('button', { name: /^login$/i })).toBeVisible()
     } finally {
+      await assertNoUnexpectedBrowserRequests(context)
       await context.close()
     }
   })

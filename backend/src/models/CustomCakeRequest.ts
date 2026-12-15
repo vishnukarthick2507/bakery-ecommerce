@@ -21,6 +21,15 @@ const customCakeRequestSchema = new Schema(
       trim: true,
     },
 
+    // Account ownership for authenticated customer submissions. Null on legacy
+    // guest requests, which fall back to phone matching for access checks.
+    userId: {
+      type: Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+      index: true,
+    },
+
     flavour: {
       type: String,
       required: true,

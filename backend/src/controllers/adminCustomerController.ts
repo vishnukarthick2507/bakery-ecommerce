@@ -1,13 +1,15 @@
 import type { Request, Response } from "express";
 import { z } from "zod";
+import mongoose from "mongoose";
 
 import { User } from "../models/User.js";
 import type { AuthRequest } from "../middleware/auth.js";
+import { searchTermSchema, toSearchPattern } from "../lib/regex.js";
 
 const customerPaginationSchema = z.object({
   page: z.string().optional(),
   limit: z.string().optional(),
-  search: z.string().optional(),
+  search: searchTermSchema.optional(),
 });
 
 const toggleActiveSchema = z.object({
@@ -42,14 +44,15 @@ export const getAllCustomers = async (
     const limitNum = limit !== undefined ? parseInt(limit, 10) : undefined;
     const hasPagination = pageNum !== undefined && limitNum !== undefined;
 
-    const searchTerm = search?.trim() ?? "";
+    const searchPattern = toSearchPattern(search);
     const filter: Record<string, unknown> = {};
 
-    if (searchTerm) {
+    // Literal, escaped substring search. Empty input adds no filter.
+    if (searchPattern) {
       filter.$or = [
-        { name: { $regex: searchTerm, $options: "i" } },
-        { email: { $regex: searchTerm, $options: "i" } },
-        { phone: { $regex: searchTerm, $options: "i" } },
+        { name: { $regex: searchPattern, $options: "i" } },
+        { email: { $regex: searchPattern, $options: "i" } },
+        { phone: { $regex: searchPattern, $options: "i" } },
       ];
     }
 
@@ -105,7 +108,6 @@ export const getAllCustomers = async (
     res.status(500).json({ message: "Unable to fetch customers" });
   }
 };
-
 /*
 |--------------------------------------------------------------------------
 | TOGGLE CUSTOMER ACTIVE STATUS (ADMIN ONLY)
@@ -138,7 +140,7 @@ export const toggleCustomerActive = async (
       return;
     }
 
-    if (!mongooseIsValidObjectId(customerId)) {
+    if (!mongoose.Types.ObjectId.isValid(customerId)) {
       res.status(400).json({ message: "Invalid customer ID" });
       return;
     }
@@ -147,7 +149,9 @@ export const toggleCustomerActive = async (
 
     const customer = await User.findByIdAndUpdate(
       customerId,
-      { $set: { active } },
+      active
+        ? { $set: { active } }
+        : { $set: { active }, $inc: { tokenVersion: 1 } },
       {
         returnDocument: "after",
         select: "name email phone active",
@@ -174,8 +178,3 @@ export const toggleCustomerActive = async (
     res.status(500).json({ message: "Unable to update customer" });
   }
 };
-
-function mongooseIsValidObjectId(id: string): boolean {
-  const mongoose = require("mongoose");
-  return mongoose.Types.ObjectId.isValid(id);
-}

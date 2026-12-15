@@ -23,7 +23,7 @@ export interface SupportedWhatsAppEventDefinition {
 /**
  * Phase A supported taxonomy (verified existing triggers only).
  * - Order/customer WhatsApp notifications are transactional and consent-gated.
- * - Reschedule customer WhatsApp templates are not approved/supported yet (email-only today).
+ * - Reschedule customer WhatsApp templates are registered but disabled fail-closed; email is the active channel.
  */
 export const SUPPORTED_WHATSAPP_EVENT_TAXONOMY: readonly SupportedWhatsAppEventDefinition[] = [
   {

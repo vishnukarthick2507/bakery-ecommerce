@@ -8,6 +8,7 @@ import type { IOrder, IOrderItem, IRescheduleProposal } from "../models/Order.js
 import { Product } from "../models/Product.js";
 import { Settings } from "../models/Settings.js";
 import type { AuthRequest } from "../middleware/auth.js";
+import { searchTermSchema, toSearchPattern } from "../lib/regex.js";
 import {
   InventoryUnavailableError,
   reserveInventory,
@@ -826,10 +827,118 @@ export const getMyOrderByNumber = async (
   }
 };
 
+export const cancelCustomerOrder = async (
+  req: AuthRequest,
+  res: Response,
+): Promise<void> => {
+  if (!req.customer) {
+    res.status(401).json({ message: "Authentication required" });
+    return;
+  }
+
+  const orderNumber = String(req.params.orderNumber ?? "")
+    .trim()
+    .toUpperCase();
+  if (!orderNumber) {
+    res.status(400).json({ message: "Order number is required" });
+    return;
+  }
+
+  const cancellableStatuses = new Set<OrderStatusValue>([
+    "PLACED",
+    "PAYMENT_CONFIRMED",
+    "CONFIRMED",
+    "PREPARING",
+    "READY",
+    "READY_FOR_PICKUP",
+  ]);
+
+  const session = await mongoose.startSession();
+  let cancelledOrder: IOrder | undefined;
+  try {
+    await session.withTransaction(async () => {
+      const order = await Order.findOne({
+        orderNumber,
+        userId: new mongoose.Types.ObjectId(req.customer!.id),
+      }).session(session);
+
+      if (!order) {
+        throw new OrderStatusError("Order not found", 404);
+      }
+      if (!cancellableStatuses.has(order.orderStatus as OrderStatusValue)) {
+        throw new OrderStatusError(
+          "This order can no longer be cancelled",
+          409,
+        );
+      }
+
+      if (order.inventoryStatus === "RESERVED") {
+        await restoreInventory(
+          session,
+          order.items
+            .filter((item: IOrderItem) => item.productId)
+            .map((item: IOrderItem) => ({
+              productId: item.productId!,
+              quantity: item.quantity,
+            })),
+          new mongoose.Types.ObjectId(order._id),
+          new mongoose.Types.ObjectId(req.customer!.id),
+        );
+        order.inventoryStatus = "RELEASED";
+        order.reservationExpiresAt = undefined;
+      }
+
+      if (order.paymentStatus === "PAID") {
+        order.reconciliationStatus = "REVIEW_REQUIRED";
+        order.reconciliationReason =
+          "Paid order was cancelled by the customer; confirm refund or another resolution manually.";
+      }
+
+      order.orderStatus = "CANCELLED";
+      await order.save({ session });
+      cancelledOrder = order;
+    });
+  } catch (error) {
+    if (error instanceof OrderStatusError) {
+      res.status(error.status).json({ message: error.message });
+      return;
+    }
+    console.error("Customer order cancellation failed:", error);
+    res.status(500).json({ message: "Unable to cancel order" });
+    return;
+  } finally {
+    await session.endSession();
+  }
+
+  if (!cancelledOrder) {
+    res.status(500).json({ message: "Unable to cancel order" });
+    return;
+  }
+
+  void notifyCustomerOrder(
+    cancelledOrder,
+    "CANCELLED",
+    `cancelled:${cancelledOrder.updatedAt?.toISOString() ?? cancelledOrder.orderStatus}`,
+    orderEmailDetails(cancelledOrder),
+  );
+
+  res.status(200).json({
+    message: "Order cancelled successfully",
+    order: {
+      orderNumber: cancelledOrder.orderNumber,
+      orderStatus: cancelledOrder.orderStatus,
+      paymentStatus: cancelledOrder.paymentStatus,
+      inventoryStatus: cancelledOrder.inventoryStatus,
+      reconciliationStatus: cancelledOrder.reconciliationStatus,
+      reconciliationReason: cancelledOrder.reconciliationReason,
+    },
+  });
+};
+
 const orderQuerySchema = z.object({
   page: z.string().optional(),
   limit: z.string().optional(),
-  search: z.string().optional(),
+  search: searchTermSchema.optional(),
   paymentMethod: z
     .enum(["COD", "ONLINE", "PAY_AT_STORE"])
     .optional(),
@@ -879,12 +988,13 @@ export const getAllOrders = async (
 
     const filter: Record<string, unknown> = {};
 
-    if (search) {
-      const searchTerm = search.trim();
+    // Literal, escaped substring search. Empty input adds no filter.
+    const searchPattern = toSearchPattern(search);
+    if (searchPattern) {
       filter.$or = [
-        { orderNumber: { $regex: searchTerm, $options: "i" } },
-        { customerName: { $regex: searchTerm, $options: "i" } },
-        { phone: { $regex: searchTerm, $options: "i" } },
+        { orderNumber: { $regex: searchPattern, $options: "i" } },
+        { customerName: { $regex: searchPattern, $options: "i" } },
+        { phone: { $regex: searchPattern, $options: "i" } },
       ];
     }
 
@@ -1444,6 +1554,20 @@ export const proposeSlot = async (
   }
 };
 
+export function checkOrderOwnership(order: IOrder, customer: AuthRequest["customer"]): boolean {
+  if (order.userId) {
+    return customer !== undefined && order.userId.toString() === customer.id;
+  }
+  // Guest order: verify phone+email normalisation
+  const orderPhone = order.customer?.phone ? order.customer.phone.replace(/\D/g, "").slice(-10) : "";
+  const orderEmail = order.customer?.email ? order.customer.email.toLowerCase() : "";
+  const reqPhone = customer?.phone ? customer.phone.replace(/\D/g, "").slice(-10) : "";
+  const reqEmail = customer?.email ? customer.email.toLowerCase() : "";
+  // Neither side may be empty
+  if (!orderPhone || !orderEmail || !reqPhone || !reqEmail) return false;
+  return orderPhone === reqPhone && orderEmail === reqEmail;
+}
+
 export const acceptProposal = async (
   req: AuthRequest,
   res: Response,
@@ -1474,7 +1598,7 @@ export const acceptProposal = async (
           throw new OrderStatusError("Order not found", 404);
         }
 
-        if (order.userId && order.userId.toString() !== customerId) {
+        if (!checkOrderOwnership(order, req.customer)) {
           throw new OrderStatusError("Order not found", 404);
         }
 
@@ -1649,7 +1773,7 @@ export const declineProposal = async (
           throw new OrderStatusError("Order not found", 404);
         }
 
-        if (order.userId && order.userId.toString() !== customerId) {
+        if (!checkOrderOwnership(order, req.customer)) {
           throw new OrderStatusError("Order not found", 404);
         }
         const history = ensureProposalHistory(order);
@@ -1802,7 +1926,7 @@ export const requestAlternativeSlot = async (
   try {
     const result = await session.withTransaction(async () => {
       const order = await Order.findById(orderId).session(session);
-      if (!order || (order.userId && order.userId.toString() !== req.customer!.id)) {
+      if (!order || !checkOrderOwnership(order, req.customer)) {
         throw new OrderStatusError("Order not found", 404);
       }
       const history = ensureProposalHistory(order);

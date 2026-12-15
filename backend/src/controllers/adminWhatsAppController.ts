@@ -10,6 +10,7 @@ import {
 } from "../models/WhatsAppNotificationPreference.js";
 import type { AuthRequest } from "../middleware/auth.js";
 import { logger } from "../lib/logger.js";
+import { searchTermSchema, toSearchPattern } from "../lib/regex.js";
 
 const OUTBOX_STATUSES = [
   "PENDING",
@@ -25,10 +26,15 @@ const MESSAGE_STATUSES = ["SENT", "DELIVERED", "READ", "FAILED", "RECEIVED"] as 
 
 const OUTBOX_PROVIDER_DELIVERY_STATUSES = ["SENT", "DELIVERED", "READ", "FAILED"] as const;
 
+// Search term for the consents list. Validated before any filter is built.
+const consentQuerySchema = z.object({
+  search: searchTermSchema.optional().default(""),
+});
+
 const listQuerySchema = z.object({
   page: z.coerce.number().int().min(1).optional().default(1),
   limit: z.coerce.number().int().min(1).max(100).optional().default(20),
-  search: z.string().trim().optional().default(""),
+  search: searchTermSchema.optional().default(""),
   // Backward-compatible parameter: outbox processing statuses. Legacy delivery-only
   // values are mapped to providerDeliveryStatus when used.
   status: z
@@ -164,13 +170,14 @@ export async function listWhatsAppMessages(
       }
     }
 
-    if (search) {
+    const searchPattern = toSearchPattern(search);
+    if (searchPattern) {
       const searchOr = [
-        { recipient: { $regex: search, $options: "i" } },
-        { eventType: { $regex: search, $options: "i" } },
-        { orderNumber: { $regex: search, $options: "i" } },
-        { referenceNumber: { $regex: search, $options: "i" } },
-        { idempotencyKey: { $regex: search, $options: "i" } },
+        { recipient: { $regex: searchPattern, $options: "i" } },
+        { eventType: { $regex: searchPattern, $options: "i" } },
+        { orderNumber: { $regex: searchPattern, $options: "i" } },
+        { referenceNumber: { $regex: searchPattern, $options: "i" } },
+        { idempotencyKey: { $regex: searchPattern, $options: "i" } },
       ];
       if (Array.isArray(filter.$and)) {
         filter.$and.push({ $or: searchOr });
@@ -433,15 +440,27 @@ export async function listWhatsAppConsents(
   res: Response,
 ): Promise<void> {
   try {
+    // Validate the caller-supplied search term before building any filter.
+    const parsedSearch = consentQuerySchema.safeParse(req.query);
+    if (!parsedSearch.success) {
+      res.status(400).json({
+        message: "Invalid query parameters",
+        errors: parsedSearch.error.flatten(),
+      });
+      return;
+    }
+
     const page = Math.max(1, parseInt(String(req.query.page ?? "1"), 10) || 1);
     const limit = Math.min(100, Math.max(1, parseInt(String(req.query.limit ?? "20"), 10) || 20));
-    const search = String(req.query.search ?? "").trim();
+    const search = parsedSearch.data.search;
     const status = String(req.query.status ?? "").trim().toUpperCase();
     const category = String(req.query.category ?? "TRANSACTIONAL").trim().toUpperCase();
 
     const filter: Record<string, unknown> = {};
-    if (search) {
-      filter.phone = { $regex: search, $options: "i" };
+    // Literal, escaped substring search. Empty input adds no filter.
+    const consentSearchPattern = toSearchPattern(search);
+    if (consentSearchPattern) {
+      filter.phone = { $regex: consentSearchPattern, $options: "i" };
     }
     if (status && ["GRANTED", "DENIED", "WITHDRAWN"].includes(status)) {
       if (category === "MARKETING") {

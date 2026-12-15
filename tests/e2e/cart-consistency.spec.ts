@@ -1,4 +1,5 @@
-import { expect, test, type Page, type Route } from '@playwright/test'
+import { expect, test } from './fixtures'
+import type { Page, Route } from '@playwright/test'
 
 const CART_KEY = 'sv-sweets-cart-v1'
 
@@ -148,6 +149,13 @@ test.describe('Cart consistency (Stage 4B+2C)', () => {
     await seedCartStorage(page, [classicLine(undefined, 1)])
     await page.goto('/cart')
     await expect(page.getByRole('heading', { name: 'Your cart is empty' })).toBeVisible()
+    // Wait for the cart provider's reconciliation side effect to persist to localStorage.
+    // The UI heading confirms reconciliation; this wait ensures the storage write effect
+    // has flushed before reading localStorage (mobile Chrome can be slower to flush).
+    await page.waitForFunction(() => {
+      const stored = JSON.parse(localStorage.getItem('sv-sweets-cart-v1') || '[]')
+      return Array.isArray(stored) && stored.length === 0
+    })
     const stored = await page.evaluate((k) => JSON.parse(localStorage.getItem(k) || '[]'), CART_KEY)
     expect(stored).toEqual([])
   })

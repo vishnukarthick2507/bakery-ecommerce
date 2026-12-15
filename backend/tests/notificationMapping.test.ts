@@ -118,6 +118,22 @@ describe("notification mapping - order events (BLB32-04)", () => {
     });
   }
 
+  it("RESCHEDULE_REQUESTED uses customer alternative slot (new time)", () => {
+    const altSlot = new Date("2026-11-25T10:30:00.000Z");
+    const orderWithAlt = {
+      ...baseOrder,
+      rescheduleProposals: [
+        { status: "ALTERNATIVE_REQUESTED", customerAlternativeSlot: altSlot },
+      ],
+    };
+    const result = orderTemplateFor(orderWithAlt as any, "RESCHEDULE_REQUESTED", "PENDING");
+    expect(result).not.toBeNull();
+    expect(result!.templateName).toBe("order_reschedule_requested");
+    // The params should use the alternative slot's formatted date/time, not the old scheduledDate/scheduledTime
+    expect(result!.params[2]).not.toBe(baseOrder.scheduledDate);
+    expect(result!.params[3]).not.toBe(baseOrder.scheduledTime);
+  });
+
   it("returns null for unknown STATUS_CHANGED status", () => {
     expect(orderTemplateFor(baseOrder, "STATUS_CHANGED", "UNKNOWN_STATUS" as any)).toBeNull();
   });

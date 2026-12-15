@@ -6,61 +6,28 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react'
 import { toast } from 'sonner'
 
 import { getProducts, priceCart } from '@/lib/api'
 import type { CartItem, Product } from '@/lib/types'
-
-const CART_KEY = 'sv-sweets-cart-v1'
-const MAX_QTY = 20
-const MONGO_OBJECT_ID = /^[a-f0-9]{24}$/i
+import {
+  CART_GUEST_KEY,
+  CART_MAX_QTY,
+  cartItemsEqual,
+  cartStorageKeyForUser,
+  clearPendingGuestCartMerge,
+  hasPendingGuestCartMerge,
+  isCatalogRenderableItem,
+  mergeCartItems,
+  readStoredCart,
+  writeStoredCart,
+} from '@/lib/cart-storage'
 
 type CatalogStatus = 'loading' | 'loaded' | 'failed'
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value)
-}
-
-function sanitizeStoredCartItem(value: unknown): CartItem | null {
-  if (!isRecord(value)) return null
-
-  const { productId, variantId, quantity, note } = value
-  if (typeof productId !== 'string' || productId.length === 0) return null
-  if (typeof variantId !== 'string' || variantId.length === 0) return null
-  if (typeof quantity !== 'number' || !Number.isInteger(quantity)) return null
-  if (quantity < 1 || quantity > MAX_QTY) return null
-
-  const item: CartItem = { productId, variantId, quantity }
-  if (typeof note === 'string' && note.length > 0) {
-    item.note = note
-  }
-  return item
-}
-
-function isCatalogRenderableItem(item: CartItem, products: Product[]): boolean {
-  // Only reconcile against positively-verified product/variant mappings.
-  if (!MONGO_OBJECT_ID.test(item.productId)) return false
-  const product = products.find((candidate) => candidate.id === item.productId)
-  if (!product) return false
-  return product.variants.some((variant) => variant.id === item.variantId)
-}
-
-function cartItemsEqual(a: CartItem[], b: CartItem[]): boolean {
-  if (a === b) return true
-  if (a.length !== b.length) return false
-  for (let i = 0; i < a.length; i += 1) {
-    const x = a[i]
-    const y = b[i]
-    if (!x || !y) return false
-    if (x.productId !== y.productId) return false
-    if (x.variantId !== y.variantId) return false
-    if (x.quantity !== y.quantity) return false
-    if ((x.note ?? '') !== (y.note ?? '')) return false
-  }
-  return true
-}
+type CartOwner = { kind: 'guest' } | { kind: 'user'; id: string }
 
 interface CartContextValue {
   items: CartItem[]
@@ -88,35 +55,100 @@ interface CartContextValue {
 
 const CartContext = createContext<CartContextValue | null>(null)
 
+function ownerKey(owner: CartOwner): string {
+  return owner.kind === 'user' ? cartStorageKeyForUser(owner.id) : CART_GUEST_KEY
+}
+
+async function readCurrentCustomerId(): Promise<string | null> {
+  try {
+    const response = await fetch('/api/auth/me', {
+      credentials: 'include',
+      cache: 'no-store',
+    })
+    if (!response.ok) return null
+    const data = (await response.json()) as { user?: { id?: string } | null }
+    const id = data?.user?.id
+    return typeof id === 'string' && /^[a-f0-9]{24}$/i.test(id) ? id : null
+  } catch {
+    return null
+  }
+}
+
 export function CartProvider({ children }: { children: React.ReactNode }) {
   const [items, setItems] = useState<CartItem[]>([])
   const [products, setProducts] = useState<Product[]>([])
   const [hydrated, setHydrated] = useState(false)
   const [catalogStatus, setCatalogStatus] = useState<CatalogStatus>('loading')
   const [isOpen, setOpen] = useState(false)
+  const [owner, setOwner] = useState<CartOwner>({ kind: 'guest' })
+  const ownerRef = useRef<CartOwner>({ kind: 'guest' })
 
-  // Load cart from localStorage (sanitize malformed entries; do not discard valid
-  // entries because the catalogue is unavailable).
   useEffect(() => {
-    try {
-      const raw = window.localStorage.getItem(CART_KEY)
+    ownerRef.current = owner
+  }, [owner])
 
-      if (raw) {
-        const parsed: unknown = JSON.parse(raw)
-
-        if (Array.isArray(parsed)) {
-          const sanitized = parsed
-            .map(sanitizeStoredCartItem)
-            .filter((item): item is CartItem => item !== null)
-          setItems(sanitized)
-        }
-      }
-    } catch {
-      // Ignore malformed localStorage data
-    }
-
+  const syncFromStorage = useCallback((nextOwner: CartOwner) => {
+    const nextItems = readStoredCart(ownerKey(nextOwner))
+    setOwner(nextOwner)
+    setItems(nextItems)
     setHydrated(true)
   }, [])
+
+  const syncWithSession = useCallback(async () => {
+    const currentOwner = ownerRef.current
+    const userId = await readCurrentCustomerId()
+
+    if (!userId) {
+      if (currentOwner.kind !== 'guest') {
+        syncFromStorage({ kind: 'guest' })
+      } else if (!hydrated) {
+        syncFromStorage({ kind: 'guest' })
+      }
+      return
+    }
+
+    const nextOwner: CartOwner = { kind: 'user', id: userId }
+    const guestItems = readStoredCart(CART_GUEST_KEY)
+    const userItems = readStoredCart(ownerKey(nextOwner))
+    const pendingMerge = hasPendingGuestCartMerge()
+    // Only merge when an explicit login/register transition marked guest cart for merge.
+    // This prevents stale guest-browser items from being merged into an already-authenticated session on fresh load.
+    const shouldMergeGuest = pendingMerge
+
+    let nextItems = userItems
+    if (shouldMergeGuest && guestItems.length > 0) {
+      nextItems = mergeCartItems(userItems, guestItems)
+      writeStoredCart(ownerKey(nextOwner), nextItems)
+      writeStoredCart(CART_GUEST_KEY, [])
+      clearPendingGuestCartMerge()
+    } else if (pendingMerge) {
+      clearPendingGuestCartMerge()
+    }
+
+    // Account switch: never carry previous in-memory items into another user's cart.
+    setOwner(nextOwner)
+    setItems(nextItems)
+    setHydrated(true)
+  }, [hydrated, syncFromStorage])
+
+  // Initial load: guest cart first for responsiveness, then reconcile with auth session.
+  useEffect(() => {
+    syncFromStorage({ kind: 'guest' })
+    void syncWithSession()
+  }, [syncFromStorage, syncWithSession])
+
+  // Re-sync when auth flow signals login/logout/registration completion.
+  useEffect(() => {
+    const handleAuthChanged = () => {
+      void syncWithSession()
+    }
+    window.addEventListener('cart-auth-changed', handleAuthChanged)
+    window.addEventListener('focus', handleAuthChanged)
+    return () => {
+      window.removeEventListener('cart-auth-changed', handleAuthChanged)
+      window.removeEventListener('focus', handleAuthChanged)
+    }
+  }, [syncWithSession])
 
   // Load real products from backend
   useEffect(() => {
@@ -154,12 +186,13 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
 
   // Save cart to localStorage (hydration-gated to avoid clobbering stored data).
   useEffect(() => {
-    if (!hydrated) {
-      return
+    if (!hydrated) return
+    try {
+      writeStoredCart(ownerKey(owner), items)
+    } catch {
+      // Ignore storage write failures (private mode/quota); keep in-memory cart.
     }
-
-    window.localStorage.setItem(CART_KEY, JSON.stringify(items))
-  }, [items, hydrated])
+  }, [items, hydrated, owner])
 
   // Add item
   const addItem = useCallback<CartContextValue['addItem']>(
@@ -179,11 +212,11 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
         return
       }
 
-      const maxQuantity = product
-        ? Math.min(MAX_QTY, Math.max(0, product.stock))
-        : MAX_QTY
+      const knownStock = product && typeof product.stock === 'number' ? product.stock : null
+      const maxQuantity =
+        knownStock !== null ? Math.min(CART_MAX_QTY, Math.max(0, knownStock)) : CART_MAX_QTY
 
-      if (product && maxQuantity === 0) {
+      if (product && knownStock === 0) {
         toast.error(`${product.name} is currently unavailable`)
         return
       }
@@ -237,16 +270,16 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
   const updateQuantity = useCallback(
     (productId: string, variantId: string, quantity: number) => {
       const product = products.find((candidate) => candidate.id === productId)
-      const maxQuantity = product
-        ? Math.min(MAX_QTY, Math.max(0, product.stock))
-        : MAX_QTY
+      const knownStock = product && typeof product.stock === 'number' ? product.stock : null
+      const maxQuantity =
+        knownStock !== null ? Math.min(CART_MAX_QTY, Math.max(0, knownStock)) : CART_MAX_QTY
 
       setItems((previousItems) => {
         if (!Number.isInteger(quantity)) {
           return previousItems
         }
 
-        if (product && maxQuantity === 0) {
+        if (product && knownStock === 0) {
           return previousItems.filter(
             (item) =>
               !(item.productId === productId && item.variantId === variantId),
@@ -279,6 +312,11 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
   // Clear entire cart
   const clear = useCallback(() => {
     setItems([])
+    try {
+      writeStoredCart(ownerKey(ownerRef.current), [])
+    } catch {
+      // Ignore storage write failures (private mode/quota); in-memory cart is already cleared.
+    }
   }, [])
 
   // Cart values: when catalogue is loaded, expose only renderable lines/count to
@@ -348,4 +386,4 @@ export function useCart() {
 }
 
 // Maximum quantity allowed
-export const CART_MAX_QTY = MAX_QTY
+export { CART_MAX_QTY }

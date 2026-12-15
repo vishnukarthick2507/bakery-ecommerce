@@ -6,6 +6,7 @@ import {
 } from "../services/cloudinary.js";
 import type { AuthRequest } from "../middleware/auth.js";
 import { isUatExternalSideEffectsBlocked } from "../config/uatSafeMode.js";
+import { isStagingExternalSideEffectsBlocked } from "../config/stagingSafeMode.js";
 import { logUatSuppressed } from "../services/uatSafetyLog.js";
 
 /*
@@ -30,11 +31,16 @@ export const getUploadSignatureController = async (
       return;
     }
 
-    if (isUatExternalSideEffectsBlocked()) {
+    if (isUatExternalSideEffectsBlocked() || isStagingExternalSideEffectsBlocked()) {
       logUatSuppressed("cloudinary.admin_upload_signature");
+      if (isStagingExternalSideEffectsBlocked()) console.info("[STAGING_SAFE_MODE] Suppressed external side effect: cloudinary.admin_upload_signature");
       res.status(403).json({
-        message: "External upload operations are blocked in UAT_SAFE_MODE.",
-        code: "UAT_SAFE_MODE_EXTERNAL_BLOCKED",
+        message: isStagingExternalSideEffectsBlocked()
+          ? "External upload operations are blocked in STAGING_SAFE_MODE."
+          : "External upload operations are blocked in UAT_SAFE_MODE.",
+        code: isStagingExternalSideEffectsBlocked()
+          ? "STAGING_SAFE_MODE_EXTERNAL_BLOCKED"
+          : "UAT_SAFE_MODE_EXTERNAL_BLOCKED",
       });
       return;
     }
@@ -88,11 +94,16 @@ export const getCustomerUploadSignatureController = async (
       return;
     }
 
-    if (isUatExternalSideEffectsBlocked()) {
+    if (isUatExternalSideEffectsBlocked() || isStagingExternalSideEffectsBlocked()) {
       logUatSuppressed("cloudinary.customer_upload_signature");
+      if (isStagingExternalSideEffectsBlocked()) console.info("[STAGING_SAFE_MODE] Suppressed external side effect: cloudinary.customer_upload_signature");
       res.status(403).json({
-        message: "External upload operations are blocked in UAT_SAFE_MODE.",
-        code: "UAT_SAFE_MODE_EXTERNAL_BLOCKED",
+        message: isStagingExternalSideEffectsBlocked()
+          ? "External upload operations are blocked in STAGING_SAFE_MODE."
+          : "External upload operations are blocked in UAT_SAFE_MODE.",
+        code: isStagingExternalSideEffectsBlocked()
+          ? "STAGING_SAFE_MODE_EXTERNAL_BLOCKED"
+          : "UAT_SAFE_MODE_EXTERNAL_BLOCKED",
       });
       return;
     }

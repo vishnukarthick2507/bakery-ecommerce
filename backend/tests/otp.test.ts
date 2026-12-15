@@ -3,21 +3,27 @@ import request from "supertest";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import { OtpSession } from "../src/models/OtpSession.js";
+import { NotificationOutbox } from "../src/models/NotificationOutbox.js";
 import { CustomerOtpProof } from "../src/models/CustomerOtpProof.js";
 import { User } from "../src/models/User.js";
 import {
+  claimOtpSendCooldown,
+  commitOtpSendCooldown,
   createOtpSession,
   generateOtp,
   hashOtp,
+  releaseOtpSendCooldown,
   verifyOtp,
 } from "../src/services/otpService.js";
 import { sendOtpEmail, isBrevoConfigured } from "../src/services/emailService.js";
+import { claimJob, processJob } from "../src/services/notificationOutboxService.js";
 import { connectTestDB, clearTestDB, disconnectTestDB } from "./testDatabase.js";
 import { createAuthTestApp } from "./authTestApp.js";
 
 vi.mock("../src/services/emailService.js", () => ({
   sendOtpEmail: vi.fn(),
   isBrevoConfigured: vi.fn(() => true),
+  emitEmailSuppressionDiagnostic: vi.fn(),
 }));
 
 const app = createAuthTestApp();
@@ -68,7 +74,7 @@ describe("OTP service", () => {
     await clearTestDB();
     // By default, Brevo email delivery succeeds in tests. Individual tests
     // override this to simulate delivery failure.
-    (sendOtpEmail as ReturnType<typeof vi.fn>).mockResolvedValue(true);
+    (sendOtpEmail as ReturnType<typeof vi.fn>).mockResolvedValue({ ok: true } as any);
     (isBrevoConfigured as ReturnType<typeof vi.fn>).mockReturnValue(true);
   });
 
@@ -238,7 +244,7 @@ describe("OTP service", () => {
       expect(res.status).toBe(401);
     });
 
-    it("rejects duplicate email registration via password", async () => {
+    it("applies uniform registration cooldown for rapid duplicate-email requests", async () => {
       await registerCustomer({
         name: "Carol",
         email: "carol@example.com",
@@ -251,8 +257,9 @@ describe("OTP service", () => {
         phone: "9840916061",
         password: "Password4",
       });
-      expect(res.status).toBe(200);
-      expect(res.body.message.toLowerCase()).toContain("already exist");
+      // AUTH-008 Option C: request-path cooldown is uniform and does not branch on account existence.
+      expect(res.status).toBe(429);
+      expect(String(res.body.message).toLowerCase()).toContain("wait");
     });
 
     it("rejects duplicate phone registration via password", async () => {
@@ -340,7 +347,7 @@ describe("OTP service", () => {
     it("returns 502 in production mode when email delivery fails, without creating an OTP session", async () => {
       const originalNodeEnv = process.env.NODE_ENV;
       process.env.NODE_ENV = "production";
-      (sendOtpEmail as ReturnType<typeof vi.fn>).mockResolvedValue(false);
+      (sendOtpEmail as ReturnType<typeof vi.fn>).mockResolvedValue({ ok: false, reason: "provider_rejected" } as any);
       try {
         const res = await sendOtpRequest("otp-fail@example.com");
         expect(res.status).toBe(502);
@@ -351,7 +358,7 @@ describe("OTP service", () => {
         expect(session).toBeNull();
       } finally {
         process.env.NODE_ENV = originalNodeEnv;
-        (sendOtpEmail as ReturnType<typeof vi.fn>).mockResolvedValue(true);
+        (sendOtpEmail as ReturnType<typeof vi.fn>).mockResolvedValue({ ok: true } as any);
       }
     });
 
@@ -390,7 +397,7 @@ describe("OTP service", () => {
         expect(session).toBeNull();
       } finally {
         process.env.NODE_ENV = originalNodeEnv;
-        (sendOtpEmail as ReturnType<typeof vi.fn>).mockResolvedValue(true);
+        (sendOtpEmail as ReturnType<typeof vi.fn>).mockResolvedValue({ ok: true } as any);
       }
     });
 
@@ -870,6 +877,11 @@ describe("OTP service", () => {
           "If an account does not already exist for this email, a verification code has been sent. Please check your email.",
       });
 
+      // AUTH-008 Option C: registration is queued and processed by worker.
+      const regJob = await claimJob("s04-register-worker");
+      expect(regJob).not.toBeNull();
+      await processJob(regJob!);
+
       const { PendingRegistration } = await import("../src/models/PendingRegistration.js");
       const pendingBeforeVerify = await PendingRegistration.findOne({
         email: "s04-register@example.com",
@@ -925,7 +937,7 @@ describe("OTP service", () => {
       });
     });
 
-    it("returns the same generic forgot-password response for missing email config in production without leaking details", async () => {
+    it("returns the generic response and queues delivery when email configuration is unavailable", async () => {
       await User.create({
         name: "Reset User",
         email: "reset-config@example.com",
@@ -935,7 +947,6 @@ describe("OTP service", () => {
       });
 
       const originalNodeEnv = process.env.NODE_ENV;
-      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
       try {
         process.env.NODE_ENV = "production";
         (isBrevoConfigured as ReturnType<typeof vi.fn>).mockReturnValue(false);
@@ -951,21 +962,17 @@ describe("OTP service", () => {
         });
         expect(JSON.stringify(res.body)).not.toContain("EMAIL_CONFIG_MISSING");
         expect(JSON.stringify(res.body)).not.toContain("not configured");
-        expect(errorSpy).toHaveBeenCalled();
-        const logged = JSON.stringify(errorSpy.mock.calls);
-        expect(logged.toLowerCase()).not.toContain("otp=");
-        expect(logged).not.toContain("reset-config@example.com");
-        expect(logged.toLowerCase()).not.toContain("token=");
-        expect(logged.toLowerCase()).not.toContain("secret");
-        expect(logged.toLowerCase()).not.toContain("bearer ");
+        expect(sendOtpEmail).not.toHaveBeenCalled();
+        const queued = await NotificationOutbox.findOne({ eventType: "PASSWORD_RESET_OTP" }).lean();
+        expect(queued?.status).toBe("PENDING");
+        expect(queued?.recipient).toBe("reset-config@example.com");
       } finally {
         if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
         else process.env.NODE_ENV = originalNodeEnv;
-        errorSpy.mockRestore();
       }
     });
 
-    it("returns the same generic forgot-password response for email delivery failure in production without leaking details", async () => {
+    it("returns the same generic response without waiting for email delivery", async () => {
       await User.create({
         name: "Reset User",
         email: "reset-fail@example.com",
@@ -975,11 +982,12 @@ describe("OTP service", () => {
       });
 
       const originalNodeEnv = process.env.NODE_ENV;
-      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
       try {
         process.env.NODE_ENV = "production";
         (isBrevoConfigured as ReturnType<typeof vi.fn>).mockReturnValue(true);
-        (sendOtpEmail as ReturnType<typeof vi.fn>).mockResolvedValue(false);
+        (sendOtpEmail as ReturnType<typeof vi.fn>).mockImplementation(
+          () => new Promise((resolve) => setTimeout(() => resolve({ ok: false, reason: "provider_rejected" } as any), 150)),
+        );
 
         const res = await request(app)
           .post("/api/auth/forgot-password")
@@ -990,19 +998,12 @@ describe("OTP service", () => {
           message:
             "If an account exists for this email, a verification code has been sent.",
         });
-        expect(JSON.stringify(res.body)).not.toContain("EMAIL_DELIVERY_FAILED");
-        expect(JSON.stringify(res.body).toLowerCase()).not.toContain("unable to send reset email");
-        expect(errorSpy).toHaveBeenCalled();
-        const logged = JSON.stringify(errorSpy.mock.calls);
-        expect(logged.toLowerCase()).not.toContain("otp=");
-        expect(logged).not.toContain("reset-fail@example.com");
-        expect(logged.toLowerCase()).not.toContain("token=");
-        expect(logged.toLowerCase()).not.toContain("secret");
-        expect(logged.toLowerCase()).not.toContain("bearer ");
+        expect(sendOtpEmail).not.toHaveBeenCalled();
+        const queued = await NotificationOutbox.findOne({ eventType: "PASSWORD_RESET_OTP" }).lean();
+        expect(queued?.status).toBe("PENDING");
       } finally {
         if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
         else process.env.NODE_ENV = originalNodeEnv;
-        errorSpy.mockRestore();
       }
     });
 
@@ -1027,6 +1028,90 @@ describe("OTP service", () => {
       expect(second.body.retryAfter).toBeGreaterThan(0);
     });
 
+    it("does not leave cooldown committed when production forgot-password enqueue fails", async () => {
+      const originalNodeEnv = process.env.NODE_ENV;
+      const outbox = await import("../src/services/notificationOutboxService.js");
+      const spy = vi.spyOn(outbox, "enqueueNotification").mockResolvedValue({
+        enqueued: false,
+        duplicate: false,
+      } as any);
+      try {
+        process.env.NODE_ENV = "production";
+        const first = await request(app)
+          .post("/api/auth/forgot-password")
+          .send({ email: "enqueue-fail@example.com" });
+
+        expect(first.status).toBe(200);
+        expect(first.body).toEqual({
+          message:
+            "If an account exists for this email, a verification code has been sent.",
+        });
+
+        const second = await request(app)
+          .post("/api/auth/forgot-password")
+          .send({ email: "enqueue-fail@example.com" });
+        expect(second.status).toBe(200);
+        expect(second.body).toEqual({
+          message:
+            "If an account exists for this email, a verification code has been sent.",
+        });
+      } finally {
+        spy.mockRestore();
+        if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
+        else process.env.NODE_ENV = originalNodeEnv;
+      }
+    });
+
+    it("treats duplicate forgot-password enqueue as safe and keeps cooldown committed", async () => {
+      const originalNodeEnv = process.env.NODE_ENV;
+      const outbox = await import("../src/services/notificationOutboxService.js");
+      const spy = vi.spyOn(outbox, "enqueueNotification").mockResolvedValue({
+        enqueued: false,
+        duplicate: true,
+      } as any);
+      try {
+        process.env.NODE_ENV = "production";
+        const first = await request(app)
+          .post("/api/auth/forgot-password")
+          .send({ email: "enqueue-dup@example.com" });
+
+        expect(first.status).toBe(200);
+        expect(first.body).toEqual({
+          message:
+            "If an account exists for this email, a verification code has been sent.",
+        });
+
+        const second = await request(app)
+          .post("/api/auth/forgot-password")
+          .send({ email: "enqueue-dup@example.com" });
+        expect(second.status).toBe(429);
+        expect(second.body.retryAfter).toBeGreaterThan(0);
+      } finally {
+        spy.mockRestore();
+        if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
+        else process.env.NODE_ENV = originalNodeEnv;
+      }
+    });
+
+    it("does not release another request's cooldown claim (claimId scoped)", async () => {
+      const first = await claimOtpSendCooldown("claim-scope@example.com", "PASSWORD_RESET");
+      expect("claim" in first).toBe(true);
+      if (!("claim" in first)) return;
+
+      // Simulate a newer claim replacing the old one after expiry window by direct release attempt.
+      await releaseOtpSendCooldown({ key: first.claim.key, claimId: "wrong-claim-id" });
+
+      const second = await claimOtpSendCooldown("claim-scope@example.com", "PASSWORD_RESET");
+      expect("retryAfter" in second).toBe(true);
+      if (!("retryAfter" in second)) return;
+      expect(second.retryAfter).toBeGreaterThan(0);
+
+      // Correct claim can be released.
+      await releaseOtpSendCooldown(first.claim);
+      const third = await claimOtpSendCooldown("claim-scope@example.com", "PASSWORD_RESET");
+      expect("claim" in third).toBe(true);
+    });
+
     it("returns a generic 401 when a valid consumed reset proof maps to a missing user", async () => {
       await User.create({
         name: "Reset User",
@@ -1036,15 +1121,12 @@ describe("OTP service", () => {
         active: true,
       });
 
-      const sent = await request(app)
-        .post("/api/auth/otp/send")
-        .send({ email: "reset-missing@example.com", purpose: "PASSWORD_RESET" });
-      expect(sent.status).toBe(200);
-      expect(sent.body.otp).toMatch(/^\d{6}$/);
+      const resetOtp = generateOtp();
+      await createOtpSession("reset-missing@example.com", "PASSWORD_RESET", resetOtp);
 
       const verified = await request(app)
         .post("/api/auth/verify-reset-otp")
-        .send({ email: "reset-missing@example.com", otp: sent.body.otp });
+        .send({ email: "reset-missing@example.com", otp: resetOtp });
       expect(verified.status).toBe(200);
       const cookie = resetCookie(verified.headers["set-cookie"]);
       expect(cookie).toMatch(/^otp-reset-token=/);
@@ -1083,14 +1165,12 @@ describe("OTP service", () => {
           "Invalid or expired reset session. Please request password reset again.",
       });
 
-      const sent = await request(app)
-        .post("/api/auth/otp/send")
-        .send({ email: "reset-success@example.com", purpose: "PASSWORD_RESET" });
-      expect(sent.status).toBe(200);
+      const resetOtp = generateOtp();
+      await createOtpSession("reset-success@example.com", "PASSWORD_RESET", resetOtp);
 
       const verified = await request(app)
         .post("/api/auth/verify-reset-otp")
-        .send({ email: "reset-success@example.com", otp: sent.body.otp });
+        .send({ email: "reset-success@example.com", otp: resetOtp });
       expect(verified.status).toBe(200);
       const cookie = resetCookie(verified.headers["set-cookie"]);
       expect(cookie).toBeTruthy();

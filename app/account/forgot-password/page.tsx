@@ -1,6 +1,5 @@
-import Link from 'next/link'
-import { CustomerAuthForm } from '@/components/customer/auth-form'
+import { PasswordResetRequest } from '@/components/customer/password-reset-request'
 
 export default function ForgotPasswordPage() {
-  return <CustomerAuthForm mode="login" />
+  return <PasswordResetRequest />
 }

@@ -191,11 +191,19 @@ export function whatsappTemplateFor(
         templateName: "payment_failed",
         params: [customerName, order.orderNumber, trackingUrl],
       };
-    case "RESCHEDULE_REQUESTED":
+    case "RESCHEDULE_REQUESTED": {
+      // Show the NEW time the customer asked for, not the old scheduled time.
+      const altProposal = (order.rescheduleProposals ?? []).find(
+        (p: any) => p.customerAlternativeSlot,
+      );
+      const altSlot = altProposal?.customerAlternativeSlot;
+      const altDate = altSlot ? formatSlotDate(new Date(altSlot)) : order.scheduledDate;
+      const altTime = altSlot ? formatSlotTime(new Date(altSlot)) : order.scheduledTime;
       return {
         templateName: "order_reschedule_requested",
-        params: [customerName, order.orderNumber, order.scheduledDate, order.scheduledTime, trackingUrl],
+        params: [customerName, order.orderNumber, altDate, altTime, trackingUrl],
       };
+    }
     case "RESCHEDULE_ACCEPTED":
       return {
         templateName: "order_reschedule_accepted",

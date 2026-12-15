@@ -14,6 +14,7 @@ import { Settings } from "../src/models/Settings.js";
 import { User } from "../src/models/User.js";
 import { InventoryMovement } from "../src/models/InventoryMovement.js";
 import { reserveInventory, restoreInventory } from "../src/services/inventory.js";
+import { expireOnlineReservations } from "../src/services/inventoryExpiry.js";
 import orderRoutes from "../src/routes/orderRoutes.js";
 import { createOrderLimiter } from "../src/middleware/rateLimit.js";
 
@@ -424,6 +425,55 @@ describe("Order validation", () => {
   });
 
   describe("atomic inventory reservations and releases", () => {
+    it("expires an online reservation once and restores stock only once", async () => {
+      const productId = baseOrderPayload.items[0]!.productId;
+      await Product.updateOne({ _id: productId }, { $set: { stock: 9 } });
+      const product = await Product.findById(productId).lean();
+      expect(product).not.toBeNull();
+
+      const order = await Order.create({
+        orderNumber: `SV-EXP-${randomUUID()}`,
+        idempotencyKey: randomUUID(),
+        customerName: "Expiry Test Customer",
+        phone: "9840916058",
+        fulfillmentType: "PICKUP",
+        scheduledDate: baseOrderPayload.scheduledDate,
+        scheduledTime: baseOrderPayload.scheduledTime,
+        paymentMethod: "ONLINE",
+        paymentStatus: "PENDING",
+        orderStatus: "PLACED",
+        inventoryStatus: "RESERVED",
+        reservationExpiresAt: new Date(Date.now() - 60_000),
+        items: [{
+          productId: product!._id,
+          productName: product!.name,
+          variantId: "test-product-default",
+          quantity: 1,
+          unitPrice: product!.price,
+          itemTotal: product!.price,
+          totalPrice: product!.price,
+        }],
+        subtotal: product!.price,
+        deliveryFee: 0,
+        totalAmount: product!.price,
+      });
+
+      expect(await expireOnlineReservations(new Date())).toBe(1);
+      expect(await expireOnlineReservations(new Date())).toBe(0);
+
+      const expiredOrder = await Order.findById(order._id).lean();
+      expect(expiredOrder?.paymentStatus).toBe("FAILED");
+      expect(expiredOrder?.orderStatus).toBe("CANCELLED");
+      expect(expiredOrder?.inventoryStatus).toBe("RELEASED");
+      expect(expiredOrder?.reservationExpiresAt).toBeUndefined();
+      expect((await Product.findById(product!._id).lean())?.stock).toBe(10);
+      expect(await InventoryMovement.countDocuments({
+        productId: product!._id,
+        reason: "ORDER_RESTORE",
+        relatedOrderId: order._id,
+      })).toBe(1);
+    });
+
     it("prevents concurrent checkouts from overselling", async () => {
       await resetOrderCreateLimiter();
       await Product.updateOne(

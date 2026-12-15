@@ -1,10 +1,11 @@
-'use client'
+﻿'use client'
 
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useEffect, useState } from 'react'
 import { LogOutIcon, UserIcon, MailIcon, PhoneIcon, CalendarIcon, ShoppingBagIcon } from 'lucide-react'
 import type { CustomerProfile } from '@/lib/customer-auth'
+import { clearPendingGuestCartMerge, emitCartAuthChanged } from '@/lib/cart-storage'
 
 export default function AccountPage() {
   const router = useRouter()
@@ -41,6 +42,8 @@ export default function AccountPage() {
     try {
       await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' })
     } finally {
+      clearPendingGuestCartMerge()
+      emitCartAuthChanged()
       router.replace('/account/login')
     }
   }
@@ -52,7 +55,7 @@ export default function AccountPage() {
           <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-champagne-gold/15 text-primary">
             <ShoppingBagIcon className="size-5" aria-hidden="true" />
           </div>
-          <p className="mt-4 text-sm text-foreground">Loading your account…</p>
+          <p className="mt-4 text-sm text-foreground">Loading your accountâ€¦</p>
         </div>
       </main>
     )
@@ -74,7 +77,7 @@ export default function AccountPage() {
             </>
           ) : (
             <>
-              <p className="text-sm text-foreground">Redirecting to sign in…</p>
+              <p className="text-sm text-foreground">Redirecting to sign inâ€¦</p>
             </>
           )}
         </div>
@@ -163,7 +166,17 @@ export default function AccountPage() {
           <span className="font-semibold text-primary">Edit profile</span>
           <span className="mt-1 text-xs text-foreground">Update your personal details</span>
         </Link>
+        <Link
+          href="/account/addresses"
+          className="flex flex-col items-center justify-center py-10 rounded-xl border border-gold-border bg-white shadow-sm hover:bg-gold-border/50 hover:text-primary transition-all"
+        >
+          <ShoppingBagIcon className="mb-3 size-5 text-primary" aria-hidden="true" />
+          <span className="font-semibold text-primary">Saved addresses</span>
+          <span className="mt-1 text-xs text-foreground">Manage delivery locations</span>
+        </Link>
       </div>
     </main>
   )
 }
+
+

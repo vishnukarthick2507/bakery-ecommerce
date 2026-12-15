@@ -8,9 +8,10 @@ export default defineConfig({
   workers: process.env.CI ? 1 : undefined,
   reporter: 'html',
   use: {
-    baseURL: 'http://localhost:3000',
-    trace: 'on-first-retry',
-  },
+  baseURL: 'http://localhost:3000',
+  trace: 'on-first-retry',
+  reducedMotion: 'no-preference',
+},
   projects: [
     {
       name: 'chromium',

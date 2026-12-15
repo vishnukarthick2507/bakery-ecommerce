@@ -1,4 +1,5 @@
 import type { MetadataRoute } from 'next'
+import { CANONICAL_SITE_ORIGIN } from '../backend/src/sitemapData'
 
 export default function robots(): MetadataRoute.Robots {
   return {
@@ -6,6 +7,6 @@ export default function robots(): MetadataRoute.Robots {
       userAgent: '*',
       allow: '/',
     },
-    sitemap: `${process.env.NEXT_PUBLIC_SITE_URL ?? 'http://localhost:3000'}/sitemap.xml`,
+    sitemap: `${CANONICAL_SITE_ORIGIN}/sitemap.xml`,
   }
 }

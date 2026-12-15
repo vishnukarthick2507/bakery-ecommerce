@@ -15,7 +15,7 @@ vi.mock("../src/services/emailService.js", () => ({
   sendOtpEmail: vi.fn(),
   isBrevoConfigured: vi.fn(() => true),
   getBrevoPresenceChecks: vi.fn(),
-  sendAdminLoginAlertOnce: vi.fn().mockResolvedValue(true),
+  sendAdminLoginAlertOnce: vi.fn().mockResolvedValue({ ok: true } as any),
 }));
 
 const app = createAuthTestApp();
@@ -50,7 +50,7 @@ describe("BLB-03U S01/S02 security remediation regressions", () => {
   beforeEach(async () => {
     await clearTestDB();
     (sendOtpEmail as ReturnType<typeof vi.fn>).mockReset();
-    (sendOtpEmail as ReturnType<typeof vi.fn>).mockResolvedValue(true);
+    (sendOtpEmail as ReturnType<typeof vi.fn>).mockResolvedValue({ ok: true } as any);
     (isBrevoConfigured as ReturnType<typeof vi.fn>).mockReset();
     (isBrevoConfigured as ReturnType<typeof vi.fn>).mockReturnValue(true);
     delete process.env.UAT_SAFE_MODE;

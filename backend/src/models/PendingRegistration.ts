@@ -6,6 +6,7 @@ interface IPendingRegistration extends mongoose.Document {
   phone: string;
   passwordHash: string;
   expiresAt: Date;
+  sourceIdempotencyKey?: string;
 }
 
 const pendingRegistrationSchema = new Schema<IPendingRegistration>(
@@ -36,6 +37,14 @@ const pendingRegistrationSchema = new Schema<IPendingRegistration>(
       type: Date,
       required: true,
       index: { expires: 0 }, // TTL index: auto-delete after 10 minutes
+    },
+    // AUTH-008 F2: links pending to the outbox job that created it so a worker
+    // crash after pending creation can safely recover the SAME workflow without
+    // taking over an unrelated/older pending registration.
+    sourceIdempotencyKey: {
+      type: String,
+      required: false,
+      trim: true,
     },
   },
   { timestamps: false },
