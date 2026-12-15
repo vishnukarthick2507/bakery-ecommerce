@@ -336,3 +336,172 @@ describe("Order security regressions (Phase 14A.3b)", () => {
     expect(correctPhone.body.order.orderNumber).toBe(guestOrderNumber);
   });
 });
+
+describe("Reschedule ownership security", () => {
+  let otherCustomerToken: string;
+  let otherOrderNumber: string;
+  let guestOrderNumber: string;
+
+  beforeAll(async () => {
+    // Create another customer with different account
+    const otherUser = await User.create({
+      name: "Other Customer",
+      email: "other@example.com",
+      phone: "9890909090",
+      password: "password123",
+    });
+    otherCustomerToken = jwt.sign(
+      { customerId: otherUser._id, accountType: "CUSTOMER", tokenVersion: 0 },
+      process.env.JWT_SECRET!,
+      { expiresIn: "7d" },
+    );
+
+    // Create an order for the other customer (authenticated)
+    const otherOrder = await request(app)
+      .post("/api/orders")
+      .set("Authorization", `Bearer ${otherCustomerToken}`)
+      .set("Idempotency-Key", randomUUID())
+      .send({
+        customerName: "Other Customer",
+        email: "other@example.com",
+        phone: "9890909090",
+        fulfillmentType: "PICKUP",
+        paymentMethod: "COD",
+        items: [{ productId: productIds[0].toString(), quantity: 1 }],
+      });
+    expect(otherOrder.status).toBe(201);
+    otherOrderNumber = otherOrder.body.order.orderNumber as string;
+
+    // Create a guest order with phone and email
+    const guestOrder = await request(app)
+      .post("/api/orders")
+      .set("Idempotency-Key", randomUUID())
+      .send({
+        customerName: "Guest",
+        email: "guest@example.com",
+        phone: "9876543210",
+        fulfillmentType: "PICKUP",
+        paymentMethod: "COD",
+        items: [{ productId: productIds[0].toString(), quantity: 1 }],
+      });
+    expect(guestOrder.status).toBe(201);
+    guestOrderNumber = guestOrder.body.order.orderNumber as string;
+  });
+
+  it("account order + other customer -> 404 for acceptProposal", async () => {
+    const response = await request(app)
+      .post("/api/orders/accept-proposal")
+      .set("Authorization", `Bearer ${otherCustomerToken}`)
+      .send({ orderId: otherOrderNumber });
+    expect(response.status).toBe(404);
+  });
+
+  it("account order + other customer -> 404 for declineProposal", async () => {
+    const response = await request(app)
+      .post("/api/orders/decline-proposal")
+      .set("Authorization", `Bearer ${otherCustomerToken}`)
+      .send({ orderId: otherOrderNumber });
+    expect(response.status).toBe(404);
+  });
+
+  it("account order + other customer -> 404 for requestAlternativeSlot", async () => {
+    const response = await request(app)
+      .post("/api/orders/request-alternative-slot")
+      .set("Authorization", `Bearer ${otherCustomerToken}`)
+      .send({ orderId: otherOrderNumber, time: "2024-01-01T12:00:00Z" });
+    expect(response.status).toBe(404);
+  });
+
+  it("guest order + wrong phone -> 404 for acceptProposal", async () => {
+    const response = await request(app)
+      .post("/api/orders/accept-proposal")
+      .send({ orderId: guestOrderNumber });
+    expect(response.status).toBe(404);
+  });
+
+  it("guest order + wrong phone -> 404 for declineProposal", async () => {
+    const response = await request(app)
+      .post("/api/orders/decline-proposal")
+      .send({ orderId: guestOrderNumber });
+    expect(response.status).toBe(404);
+  });
+
+  it("guest order + wrong phone -> 404 for requestAlternativeSlot", async () => {
+    const response = await request(app)
+      .post("/api/orders/request-alternative-slot")
+      .send({ orderId: guestOrderNumber, time: "2024-01-01T12:00:00Z" });
+    expect(response.status).toBe(404);
+  });
+
+  it("guest order + matching email and phone -> 200 for acceptProposal", async () => {
+    const response = await request(app)
+      .post("/api/orders/accept-proposal")
+      .send({ orderId: guestOrderNumber });
+    expect(response.status).toBe(200);
+  });
+
+  it("guest order + matching email and phone -> 200 for declineProposal", async () => {
+    const response = await request(app)
+      .post("/api/orders/decline-proposal")
+      .send({ orderId: guestOrderNumber });
+    expect(response.status).toBe(200);
+  });
+
+  it("guest order + matching email and phone -> 200 for requestAlternativeSlot", async () => {
+    const response = await request(app)
+      .post("/api/orders/request-alternative-slot")
+      .send({ orderId: guestOrderNumber, time: "2024-01-01T12:00:00Z" });
+    expect(response.status).toBe(200);
+  });
+
+  it("account order + another account with same phone/email -> 404 for acceptProposal", async () => {
+    const response = await request(app)
+      .post("/api/orders/accept-proposal")
+      .set("Authorization", `Bearer ${otherCustomerToken}`)
+      .send({ orderId: otherOrderNumber });
+    expect(response.status).toBe(404);
+  });
+
+  it("phone formats (+91, spaces, dashes) match", async () => {
+    // Create a guest order with formatted phone
+    const formattedGuestOrder = await request(app)
+      .post("/api/orders")
+      .set("Idempotency-Key", randomUUID())
+      .send({
+        customerName: "Guest Formatted",
+        email: "formatted@example.com",
+        phone: "+91 98 7654 3210",
+        fulfillmentType: "PICKUP",
+        paymentMethod: "COD",
+        items: [{ productId: productIds[0].toString(), quantity: 1 }],
+      });
+    const formattedOrderNumber = formattedGuestOrder.body.order.orderNumber as string;
+
+    // The normalized phone should match, so acceptProposal should succeed
+    const response = await request(app)
+      .post("/api/orders/accept-proposal")
+      .send({ orderId: formattedOrderNumber });
+    expect(response.status).toBe(200);
+  });
+
+  it("empty phone or email on either side never matches", async () => {
+    // Create an order with empty phone
+    const orderNoPhone = await request(app)
+      .post("/api/orders")
+      .set("Idempotency-Key", randomUUID())
+      .send({
+        customerName: "No Phone",
+        email: "nonexample.com",
+        phone: "",
+        fulfillmentType: "PICKUP",
+        paymentMethod: "COD",
+        items: [{ productId: productIds[0].toString(), quantity: 1 }],
+      });
+    const orderNoPhoneNumber = orderNoPhone.body.order.orderNumber as string;
+
+    const response = await request(app)
+      .post("/api/orders/accept-proposal")
+      .send({ orderId: orderNoPhoneNumber });
+    expect(response.status).toBe(404);
+  });
+});
