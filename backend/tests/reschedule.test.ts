@@ -1037,6 +1037,106 @@ describe("Reschedule Proposal", () => {
     });
   });
 
+  describe("Guest order ownership", () => {
+    let adminToken: string;
+    let guestUser: any;
+    let guestToken: string;
+    let attackerUser: any;
+    let attackerToken: string;
+    let guestOrder: any;
+
+    beforeEach(async () => {
+      const admin = await Admin.findOne({ username: "testadmin" });
+      adminToken = makeAdminToken(admin!._id.toString());
+
+      guestUser = await createTestUser({
+        email: "guestowner@example.com",
+        phone: "9123456789",
+      });
+      guestToken = makeCustomerToken(guestUser._id.toString());
+
+      attackerUser = await createTestUser({
+        email: "attacker@example.com",
+        phone: "9999999999",
+      });
+      attackerToken = makeCustomerToken(attackerUser._id.toString());
+
+      const result = await createTestOrderInDB(
+        {
+          customer: {
+            name: "Guest Owner",
+            email: "guestowner@example.com",
+            phone: "9123456789",
+          },
+          customerName: "Guest Owner",
+          phone: "9123456789",
+        },
+        undefined,
+      );
+      guestOrder = result.order;
+
+      const futureTime = futureBusinessHourTime();
+      await request(app)
+        .post("/api/admin/orders/" + guestOrder._id + "/propose-slot")
+        .set("Authorization", "Bearer " + adminToken)
+        .send({ time: futureTime.toISOString(), note: "New suggested time" });
+    });
+
+    it("guest owner can accept proposal", async () => {
+      const response = await request(app)
+        .post("/api/orders/" + guestOrder._id + "/proposal/accept")
+        .set("Authorization", "Bearer " + guestToken);
+
+      expect(response.status).toBe(200);
+    });
+
+    it("attacker cannot accept guest order proposal", async () => {
+      const response = await request(app)
+        .post("/api/orders/" + guestOrder._id + "/proposal/accept")
+        .set("Authorization", "Bearer " + attackerToken);
+
+      expect(response.status).toBe(404);
+    });
+
+    it("guest owner can decline proposal", async () => {
+      const response = await request(app)
+        .post("/api/orders/" + guestOrder._id + "/proposal/decline")
+        .set("Authorization", "Bearer " + guestToken)
+        .send({ reason: "Cannot make it" });
+
+      expect(response.status).toBe(200);
+    });
+
+    it("attacker cannot decline guest order proposal", async () => {
+      const response = await request(app)
+        .post("/api/orders/" + guestOrder._id + "/proposal/decline")
+        .set("Authorization", "Bearer " + attackerToken)
+        .send({ reason: "Cannot make it" });
+
+      expect(response.status).toBe(404);
+    });
+
+    it("guest owner can request alternative slot", async () => {
+      const futureTime = futureBusinessHourTime(3);
+      const response = await request(app)
+        .post("/api/orders/" + guestOrder._id + "/proposal/request-alternative")
+        .set("Authorization", "Bearer " + guestToken)
+        .send({ time: futureTime.toISOString(), note: "Alternative time" });
+
+      expect(response.status).toBe(200);
+    });
+
+    it("attacker cannot request alternative slot for guest order", async () => {
+      const futureTime = futureBusinessHourTime(3);
+      const response = await request(app)
+        .post("/api/orders/" + guestOrder._id + "/proposal/request-alternative")
+        .set("Authorization", "Bearer " + attackerToken)
+        .send({ time: futureTime.toISOString(), note: "Alternative time" });
+
+      expect(response.status).toBe(404);
+    });
+  });
+
   describe("Admin order status update authorization", () => {
     let adminToken: string;
     let customerToken: string;

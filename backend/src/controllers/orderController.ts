@@ -1554,14 +1554,14 @@ export const proposeSlot = async (
   }
 };
 
-function checkOrderOwnership(order: IOrder, customer: AuthRequest["customer"]): boolean {
+export function checkOrderOwnership(order: IOrder, customer: AuthRequest["customer"]): boolean {
   if (order.userId) {
-    return order.userId.toString() === customer.id;
+    return customer !== undefined && order.userId.toString() === customer.id;
   }
   // Guest order: verify phone+email normalisation
-  const orderPhone = order.customer?.phone ? order.customer.phone.replace(/\\D/g, "").slice(-10) : "";
+  const orderPhone = order.customer?.phone ? order.customer.phone.replace(/\D/g, "").slice(-10) : "";
   const orderEmail = order.customer?.email ? order.customer.email.toLowerCase() : "";
-  const reqPhone = customer?.phone ? customer.phone.replace(/\\D/g, "").slice(-10) : "";
+  const reqPhone = customer?.phone ? customer.phone.replace(/\D/g, "").slice(-10) : "";
   const reqEmail = customer?.email ? customer.email.toLowerCase() : "";
   // Neither side may be empty
   if (!orderPhone || !orderEmail || !reqPhone || !reqEmail) return false;
