@@ -63,7 +63,6 @@ describe("Staging safe mode preflight", () => {
       expect(() => parseStagingSafeModeEnv("")).toThrow();
       expect(() => parseStagingSafeModeEnv("on")).toThrow();
       expect(() => parseStagingSafeModeEnv("0")).toThrow();
-      expect(() => parseStagingSafeModeEnv("on")).toThrow();
       expect(() => parseStagingSafeModeEnv("falsey")).toThrow();
     });
   });
@@ -113,7 +112,7 @@ describe("Staging safe mode preflight", () => {
       expect(result.reason).toContain("host is missing");
     });
 
-    it("rejects malformed SRV URI", () => {
+    it("rejects malformed query parameter", () => {
       const result = validateStagingMongoTarget("mongodb+srv://cluster0.abc123.mongodb.net/bakery_staging?w%zz");
       expect(result.ok).toBe(false);
       expect(result.reason).toBeDefined();
