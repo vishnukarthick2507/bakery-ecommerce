@@ -50,6 +50,7 @@ import {
   markRazorpayWebhookIndexNotReady,
   refreshRazorpayWebhookIndexStatus,
 } from "./config/razorpayWebhookIndexReadiness.js";
+import { validateUatRazorpayKey } from "./config/uatStartupGuard.js";
 
 dotenv.config();
 
@@ -233,6 +234,16 @@ export const startServer = async (): Promise<void> => {
       });
       process.exit(1);
     }
+  }
+
+  // UAT service guard: only when the database name is exactly bakery_uat,
+  // refuse to start without a Razorpay TEST key id (rzp_test_).
+  // For every other database name this check does nothing.
+  const uatRazorpayGuard = validateUatRazorpayKey(process.env);
+  if (!uatRazorpayGuard.ok) {
+    logger.error(uatRazorpayGuard.message);
+    process.exit(1);
+    return;
   }
 
   // Validate JWT secret before listening — this is a required dependency.
