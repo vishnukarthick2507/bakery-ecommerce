@@ -1554,6 +1554,20 @@ export const proposeSlot = async (
   }
 };
 
+function checkOrderOwnership(order: IOrder, customer: AuthRequest["customer"]): boolean {
+  if (order.userId) {
+    return order.userId.toString() === customer.id;
+  }
+  // Guest order: verify phone+email normalisation
+  const orderPhone = order.customer?.phone ? order.customer.phone.replace(/\\D/g, "").slice(-10) : "";
+  const orderEmail = order.customer?.email ? order.customer.email.toLowerCase() : "";
+  const reqPhone = customer?.phone ? customer.phone.replace(/\\D/g, "").slice(-10) : "";
+  const reqEmail = customer?.email ? customer.email.toLowerCase() : "";
+  // Neither side may be empty
+  if (!orderPhone || !orderEmail || !reqPhone || !reqEmail) return false;
+  return orderPhone === reqPhone && orderEmail === reqEmail;
+}
+
 export const acceptProposal = async (
   req: AuthRequest,
   res: Response,
@@ -1584,7 +1598,7 @@ export const acceptProposal = async (
           throw new OrderStatusError("Order not found", 404);
         }
 
-        if (order.userId && order.userId.toString() !== customerId) {
+        if (!checkOrderOwnership(order, req.customer)) {
           throw new OrderStatusError("Order not found", 404);
         }
 
@@ -1759,7 +1773,7 @@ export const declineProposal = async (
           throw new OrderStatusError("Order not found", 404);
         }
 
-        if (order.userId && order.userId.toString() !== customerId) {
+        if (!checkOrderOwnership(order, req.customer)) {
           throw new OrderStatusError("Order not found", 404);
         }
         const history = ensureProposalHistory(order);
@@ -1912,7 +1926,7 @@ export const requestAlternativeSlot = async (
   try {
     const result = await session.withTransaction(async () => {
       const order = await Order.findById(orderId).session(session);
-      if (!order || (order.userId && order.userId.toString() !== req.customer!.id)) {
+      if (!order || !checkOrderOwnership(order, req.customer)) {
         throw new OrderStatusError("Order not found", 404);
       }
       const history = ensureProposalHistory(order);
